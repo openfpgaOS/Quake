@@ -310,7 +310,7 @@ int		r_world_tris;	// set from HW caps below
 void R_CreateWorldTextures (void)
 {
 	model_t		*m;
-	int			i;
+	int			i, pass;
 
 	/* New level: reset the manager (clears placement, re-applies the colormap,
 	 * latches of_emit_fasttex_active from r_fasttex), then re-create textures. */
@@ -337,19 +337,29 @@ void R_CreateWorldTextures (void)
 	if (!m || !m->textures || m->numtextures <= 0)
 		return;
 
-	for (i = 0; i < m->numtextures; i++)
+	/* Second pass only when a texture did not fit the fast tier: the whole
+	 * map then falls back to main memory, since the fetch route is shared. */
+	for (pass = 0; pass < 2; pass++)
 	{
-		texture_t *tx = m->textures[i];
-		if (!tx)
-			continue;
-		tx->gpu_tex_addr = of_emit_tex_create(
-			(byte *)tx + tx->offsets[0],
-			(uint16_t)tx->width, (uint16_t)tx->height, R_MipBlockBytes(tx));
+		for (i = 0; i < m->numtextures; i++)
+		{
+			texture_t *tx = m->textures[i];
+			if (!tx)
+				continue;
+			tx->gpu_tex_addr = of_emit_tex_create(
+				(byte *)tx + tx->offsets[0],
+				(uint16_t)tx->width, (uint16_t)tx->height, R_MipBlockBytes(tx));
+		}
+		r_notexture_mip->gpu_tex_addr = of_emit_tex_create(
+			(byte *)r_notexture_mip + r_notexture_mip->offsets[0],
+			(uint16_t)r_notexture_mip->width, (uint16_t)r_notexture_mip->height,
+			R_MipBlockBytes(r_notexture_mip));
+		if (!of_emit_fasttex_active () || of_emit_fasttex_spill_count () == 0)
+			break;
+		Con_Printf ("fastmem: %d world tex did not fit, using main memory for this map\n",
+		            of_emit_fasttex_spill_count ());
+		of_emit_tex_fallback_main ();
 	}
-	r_notexture_mip->gpu_tex_addr = of_emit_tex_create(
-		(byte *)r_notexture_mip + r_notexture_mip->offsets[0],
-		(uint16_t)r_notexture_mip->width, (uint16_t)r_notexture_mip->height,
-		R_MipBlockBytes(r_notexture_mip));
 
 	if (of_emit_fasttex_active ())
 		Con_Printf ("fastmem: %u KB total, %u KB free, %d world tex spilled to SDRAM\n",

@@ -1219,6 +1219,18 @@ void of_emit_tex_reset(void)
         of_texture_set_colormap(_gpu_palookup_storage, 64 * 256);
 }
 
+/* Abandon the fast tier for this map: a world texture did not fit, and all
+ * world textures share one fetch route, so a texture left in main memory
+ * would be fetched from the fast tier at its main-memory address.  The caller
+ * creates every texture again; they then all stay in main memory.  The spill
+ * count is kept for the diagnostic. */
+void of_emit_tex_fallback_main(void)
+{
+    of_texture_reset();
+    of_tex_world_valid = 0;
+    of_fasttex_active = 0;
+}
+
 /* 1 when world textures are being served from the fast tier this map (engine
  * gates the per-surface tex_addr and the fetch-domain binds on this). */
 int of_emit_fasttex_active(void)

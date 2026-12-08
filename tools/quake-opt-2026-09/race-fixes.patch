@@ -1,0 +1,274 @@
+diff --git a/src/quake/engine/d_local.h b/src/quake/engine/d_local.h
+index a08c87a..768f14a 100644
+--- a/src/quake/engine/d_local.h
++++ b/src/quake/engine/d_local.h
+@@ -49,7 +49,8 @@ typedef struct surfcache_s
+ 	// CPU metadata writes (above) and HW pixel writes (data[]) are in
+ 	// separate cache lines, eliminating the need for fence.i in D_CacheSurface.
+ 	int					gpu_dirty;	// CPU rebuilt data[]; GPU needs cache clean before read
+-	int					_pad[3];
++	unsigned			gpu_epoch;	// of_emit_retire_epoch when the GPU was last pointed at data[]
++	int					_pad[2];
+ 	byte				data[4];	// width*height elements
+ } surfcache_t;
+ 
+@@ -155,6 +156,10 @@ extern int	d_y_aspect_shift, d_pix_min, d_pix_max, d_pix_shift;
+ 
+ extern pixel_t	*d_viewbuffer;
+ 
++/* d_scan.c: the warp render target, read back by D_WarpScreen.  Rasterize
++ * into it through r_warpbuffer (its uncached alias), never through this one. */
++extern byte		d_warpbuffer[WARP_WIDTH * WARP_HEIGHT];
++
+ extern short	*zspantable[MAXHEIGHT];
+ 
+ extern int		d_minmip;
+diff --git a/src/quake/engine/d_part.c b/src/quake/engine/d_part.c
+index 6255421..68c4ecc 100644
+--- a/src/quake/engine/d_part.c
++++ b/src/quake/engine/d_part.c
+@@ -44,11 +44,12 @@ D_StartParticles
+ */
+ void D_StartParticles (void)
+ {
+-	if (pq_gpu_zwrite_pending)
+-	{
+-		of_emit_prepare_framebuffer_for_cpu();
+-		pq_gpu_zwrite_pending = 0;
+-	}
++	/* Particles z-test and write both buffers from the CPU, so every queued
++	 * command has to retire, not just the ones that write z: the viewmodel's
++	 * color-only spans carry no z and would otherwise paint over the
++	 * particles whenever the GPU is running behind. */
++	of_emit_prepare_framebuffer_for_cpu();
++	pq_gpu_zwrite_pending = 0;
+ }
+ 
+ 
+diff --git a/src/quake/engine/d_scan.c b/src/quake/engine/d_scan.c
+index cbd7190..617ec58 100644
+--- a/src/quake/engine/d_scan.c
++++ b/src/quake/engine/d_scan.c
+@@ -97,6 +97,7 @@ extern cvar_t	pq_gpu_spanblit;
+ 
+ int		pq_combined_z_active;  /* tells d_edge.c to skip D_DrawZSpans when 1 */
+ int		pq_gpu_zwrite_pending; /* GPU wrote d_pzbuffer; CPU z readers need a retire barrier */
++extern unsigned of_emit_retire_epoch;	/* vid_of.c: GPU drain counter */
+ 
+ /* Span lists never exceed the span pool, so one record per pool entry. */
+ static of_emit_param_span_record_t pq_param_span_records[MAXSPANS]
+@@ -116,6 +117,14 @@ static int d_q29_zwrite;
+  * such flush bumps d_scratch_epoch and resets all pools. */
+ unsigned	d_scratch_epoch;
+ 
++/* Warp render target.  The GPU rasterizes the world into it and D_WarpScreen
++ * reads it back, so it is a fixed aligned buffer instead of a stack array:
++ * every rasterizer writes it through the uncached alias in r_warpbuffer, the
++ * same way it writes the real framebuffer, and the read pass below takes the
++ * cached alias after invalidating it.  Mixing GPU writes with CPU cached
++ * writes in one line is what made warped frames depend on the D-cache. */
++byte d_warpbuffer[WARP_WIDTH * WARP_HEIGHT] __attribute__((aligned(64)));
++
+ #define D_TURB_SCRATCH_BYTES (128 * MAXWIDTH)
+ 
+ static byte d_turb_scratch[D_TURB_SCRATCH_BYTES] __attribute__((aligned(64)));
+@@ -362,6 +371,10 @@ void D_WarpScreen (void)
+ 	float	wratio, hratio;
+ 
+ 	of_emit_prepare_framebuffer_for_cpu();
++	/* The GPU wrote these rows straight to SDRAM; drop the cached copies the
++	 * previous frame's read pass left behind.  No dirty line can be lost:
++	 * everything writes the warp buffer through the uncached alias. */
++	of_cache_inval_range(d_warpbuffer, sizeof(d_warpbuffer));
+ 
+ 	w = r_refdef.vrect.width;
+ 	h = r_refdef.vrect.height;
+@@ -371,7 +384,7 @@ void D_WarpScreen (void)
+ 
+ 	for (v=0 ; v<scr_vrect.height+AMP2*2 ; v++)
+ 	{
+-		rowptr[v] = d_viewbuffer + (r_refdef.vrect.y * screenwidth) +
++		rowptr[v] = d_warpbuffer + (r_refdef.vrect.y * screenwidth) +
+ 				 (screenwidth * (int)((float)v * hratio * h / (h + AMP2 * 2)));
+ 	}
+ 
+@@ -1081,6 +1094,9 @@ PQ_FASTTEXT void D_DrawSpans8 (espan_t *pspan)
+ 			of_emit_cache_clean(pbase, cachewidth * ((bbextentt >> 16) + 1));
+ 			surf_cache->gpu_dirty = 0;
+ 		}
++		/* The spans below sample data[] whenever the GPU gets to them, so
++		 * D_SCAlloc must drain before it hands this block out again. */
++		surf_cache->gpu_epoch = of_emit_retire_epoch;
+ 	}
+ 
+ #if D_USE_GPU_PERSP
+diff --git a/src/quake/engine/d_surf.c b/src/quake/engine/d_surf.c
+index bdedd09..a919821 100644
+--- a/src/quake/engine/d_surf.c
++++ b/src/quake/engine/d_surf.c
+@@ -35,8 +35,29 @@ extern int      r_c_surfmiss;
+ int                                     sc_size;
+ surfcache_t                     *sc_rover, *sc_base;
+ 
++/* vid_of.c: counts GPU drains, so a block whose gpu_epoch still matches it
++ * may be the texture source of a command the GPU has not run yet. */
++extern unsigned of_emit_retire_epoch;
++
+ #define GUARDSIZE       4
+ 
++/*
++=================
++D_SCSyncGpu
++
++Retire the queued commands that sample this block before the CPU rebuilds
++its texels: same address, new contents, so the GPU must be past them and its
++texture cache must not hold the old texels either.
++=================
++*/
++static void D_SCSyncGpu (surfcache_t *c)
++{
++	if (c->gpu_epoch != of_emit_retire_epoch)
++		return;
++	of_emit_finish ();
++	of_emit_texture_cache_flush ();
++}
++
+ int     D_SurfaceCacheForRes (int width, int height)
+ {
+ 	int             size, pix;
+@@ -105,6 +126,7 @@ void D_InitCaches (void *buffer, int size)
+ 	sc_base->owner = NULL;
+ 	sc_base->size = sc_size;
+ 	sc_base->gpu_dirty = 0;
++	sc_base->gpu_epoch = 0;
+ 	
+ 	D_ClearCacheGuard ();
+ }
+@@ -144,6 +166,7 @@ void D_FlushCaches (void)
+ 	sc_base->owner = NULL;
+ 	sc_base->size = sc_size;
+ 	sc_base->gpu_dirty = 0;
++	sc_base->gpu_epoch = 0;
+ }
+ 
+ /*
+@@ -182,6 +205,7 @@ surfcache_t     *D_SCAlloc (int width, int size)
+ 		
+ // colect and free surfcache_t blocks until the rover block is large enough
+ 	new = sc_rover;
++	D_SCSyncGpu (new);
+ 	if (sc_rover->owner)
+ 		*sc_rover->owner = NULL;
+ 	
+@@ -191,6 +215,7 @@ surfcache_t     *D_SCAlloc (int width, int size)
+ 		sc_rover = sc_rover->next;
+ 		if (!sc_rover)
+ 			Sys_Error ("D_SCAlloc: hit the end of memory");
++		D_SCSyncGpu (sc_rover);
+ 		if (sc_rover->owner)
+ 			*sc_rover->owner = NULL;
+ 			
+@@ -207,6 +232,7 @@ surfcache_t     *D_SCAlloc (int width, int size)
+ 		sc_rover->width = 0;
+ 		sc_rover->owner = NULL;
+ 		sc_rover->gpu_dirty = 0;
++		sc_rover->gpu_epoch = 0;
+ 		new->next = sc_rover;
+ 		new->size = size;
+ 	}
+@@ -215,6 +241,7 @@ surfcache_t     *D_SCAlloc (int width, int size)
+ 	
+ 	new->width = width;
+ 	new->gpu_dirty = 0;
++	new->gpu_epoch = 0;
+ // DEBUG
+ 	if (width > 0)
+ 		new->height = (size - sizeof(*new) + sizeof(new->data)) / width;
+@@ -415,7 +442,13 @@ PQ_FASTTEXT surfcache_t *D_CacheSurface (msurface_t *surface, int miplevel)
+ 		cache->owner = &surface->cachespots[miplevel];
+ 		cache->mipscale = surfscale;
+ 	}
+-	
++	else
++	{
++	// relighting an animated or dlit block: the GPU may still owe a read
++	// of the texels this rebuild is about to replace
++		D_SCSyncGpu (cache);
++	}
++
+ 	if (surface->dlightframe == r_framecount)
+ 		cache->dlight = 1;
+ 	else
+diff --git a/src/quake/engine/r_main.c b/src/quake/engine/r_main.c
+index a965446..9aa2885 100644
+--- a/src/quake/engine/r_main.c
++++ b/src/quake/engine/r_main.c
+@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ #include "r_local.h"
+ #include "d_local.h"
+ #include "of_emit.h"
++#include "of_cache.h"
+ #include "sysreg_stub.h"
+ 
+ //define	PASSAGES
+@@ -1222,9 +1223,10 @@ r_refdef must be set before the first call
+ */
+ void R_RenderView_ (void)
+ {
+-	byte	warpbuffer[WARP_WIDTH * WARP_HEIGHT];
+-
+-	r_warpbuffer = warpbuffer;
++	/* d_scan.c owns the storage; rasterizing into it goes through the
++	 * uncached alias, like the real framebuffer, so GPU writes and CPU
++	 * writes cannot collide in a D-cache line. */
++	r_warpbuffer = (byte *)of_uncached (d_warpbuffer);
+ 
+ 
+ 	if (R_PROF) r_prof_t0 = Sys_FloatTime ();
+@@ -1286,12 +1288,8 @@ SetVisibilityByPassages ();
+ 	if (R_PROF) r_t_view = Sys_FloatTime () - r_prof_t0;
+ 	pq_noz_mode = 0;
+ 
+-	if (pq_gpu_zwrite_pending)
+-	{
+-		of_emit_finish();
+-		pq_gpu_zwrite_pending = 0;
+-	}
+-
++	/* D_StartParticles retires the queue for the particle loop; frames that
++	 * draw none keep overlapping the GPU. */
+ 	if (R_PROF) r_prof_t0 = Sys_FloatTime ();
+ 	if (r_drawparticles.value)
+ 		R_DrawParticles ();
+diff --git a/src/quake/engine/vid_of.c b/src/quake/engine/vid_of.c
+index 2f4197f..58f1be4 100644
+--- a/src/quake/engine/vid_of.c
++++ b/src/quake/engine/vid_of.c
+@@ -167,6 +167,11 @@ static of_emit_perf_t vid_perf;
+ static uint32_t vid_perf_epoch;         /* tex flush epoch at the last take */
+ static int      vid_perf_timing;
+ uint32_t of_emit_tex_flush_epoch;
++/* Bumped every time every queued command has retired: of_emit_finish and the
++ * frame's flip fence.  A caller that is about to rewrite memory the GPU
++ * samples records this when it hands the address to the GPU; while the value
++ * still matches, a queued command can still read that memory. */
++uint32_t of_emit_retire_epoch = 1;
+ 
+ static inline uint32_t vid_perf_now(void)
+ {
+@@ -995,6 +1000,7 @@ void of_emit_finish(void)
+         of_gpu_finish();
+     }
+     of_emit_cpu_sync_needed = 0;
++    of_emit_retire_epoch++;
+ }
+ 
+ void of_emit_prepare_framebuffer_for_cpu(void)
+@@ -2262,6 +2268,7 @@ void VID_WaitSync(void)
+     vid_perf.frames++;
+ 
+     of_emit_cpu_sync_needed = 0;
++    of_emit_retire_epoch++;
+     of_emit_texture_cache_flush();
+     flip_present_pending = 1;
+ 

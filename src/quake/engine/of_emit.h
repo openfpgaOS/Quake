@@ -149,6 +149,8 @@ int of_emit_has_fast_mem(void);
  * path must bind each surface's CRAM1 offset (texture_t.gpu_tex_addr) and wrap
  * the world pass in the fast fetch domain. */
 int of_emit_fasttex_active(void);
+/* Drop the fast tier for this map after a spill; create all textures again. */
+void of_emit_tex_fallback_main(void);
 
 /* Create a STATIC texture (world miptex, alias skin, …) from `pixels`; returns
  * its GPU base address.  For a given mip add the intra-texture byte offset. */
