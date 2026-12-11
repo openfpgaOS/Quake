@@ -884,6 +884,15 @@ void of_emit_init(void)
         Sys_Error("Quake requires OF_HW_GPU_SPAN\n");
     if (caps->sdram_base == 0)
         Sys_Error("Quake requires GPU command-DMA SDRAM\n");
+    /* Every draw path here is a GPU_CMD_DRAW_PARAM_SPAN_LIST (0x48): the long
+     * form for perspective groups, the Q29 world and blits, the compact lane
+     * form for affine groups.  There is no CPU fallback.  Pocket os30 builds
+     * neither form (it drains every 0x48 with no writes) and writes RGB565 from
+     * every span, so it would show clears only; say so instead. */
+    if ((hw & (OF_HW_GPU_PARAM_SPAN_LIST | OF_HW_GPU_SPAN_GROUP)) !=
+        (OF_HW_GPU_PARAM_SPAN_LIST | OF_HW_GPU_SPAN_GROUP))
+        Sys_Error("Quake requires the os25 core: this GPU has no 8-bit "
+                  "span-list command (caps %08x)\n", (unsigned)hw);
 
     of_emit_caps = OF_EMIT_CAP_SPAN;
     /* Do not infer perspective support from FRAGPIPE. Only runtime caps select
