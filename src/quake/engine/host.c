@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "r_local.h"
+#include "of_emit.h"
 
 /* printf comes from stdio.h via quakedef.h; no custom declaration. */
 
@@ -530,6 +531,7 @@ not reinitialize anything.
 void Host_ClearMemory (void)
 {
 	Con_DPrintf ("Clearing memory\n");
+	of_emit_prepare_framebuffer_for_cpu ();	/* the GPU may still read textures of the old level */
 	D_FlushCaches ();
 	Mod_ClearAll ();
 	if (host_hunklevel)

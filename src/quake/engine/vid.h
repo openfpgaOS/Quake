@@ -73,6 +73,11 @@ void	VID_Init (unsigned char *palette);
 void	VID_Shutdown (void);
 // Called at shutdown
 
+int		VID_SyncFrame (void);
+// waits for the previous frame if that is still due (see VID_WaitSync);
+// before the first use of the GPU or of vid.buffer in a frame.  Returns 1 if
+// vid.buffer changed
+
 void	VID_Update (vrect_t *rects);
 // flushes the given rectangles from the view buffer to the screen
 

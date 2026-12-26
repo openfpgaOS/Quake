@@ -10,7 +10,7 @@ applies with `git apply`.
 |---|---|---|
 | `combined-r2.patch` | rounds 1 + 2 of the **bit-exact** optimizations: about **30% less CPU work** with byte-identical rendering (41 files) | yes — this is the round that shipped |
 | `float-trig.patch` | float-only trigonometry in `mathlib.c` / `view.c`: replaces the double-precision `sin`/`cos` path that the profile showed costing several percent of all cycles | yes — **not bit-exact**; it changes rendering, deliberately |
-| `race-fixes.patch` | fixes three pre-existing CPU/GPU timing races (`d_scan.c` water warp, `d_part.c`, `d_surf.c`, `r_main.c`, `vid_of.c`) | **no** — not applied |
+| `race-fixes.patch` | fixes three pre-existing CPU/GPU timing races (`d_scan.c` water warp, `d_part.c`, `d_surf.c`, `r_main.c`, `vid_of.c`) | yes, since 1.1.0 |
 | `applied-working-tree.patch` | the complete working tree as it stood at the end of the round: `combined-r2` + `float-trig` | — (the sum of the two applied patches) |
 
 `race-fixes.patch` is worth reading before the next round. The races it

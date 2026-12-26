@@ -12,6 +12,13 @@ SDK_DIR   = ../sdk
 ROOT      = $(realpath $(CURDIR)/../..)
 OBJ_DIR   = $(ROOT)/.obj/$(APP)
 BUILD_DIR = $(OBJ_DIR)
+# PGO=1 (default): use the execution profile in pgo/. PGO_TRAIN=1: count every branch and print the counters at the
+# end of a timedemo. See pgo/README.txt.
+PGO       ?= 1
+PGO_TRAIN ?= 0
+ifeq ($(PGO_TRAIN),1)
+OBJ_DIR   := $(ROOT)/.obj/$(APP)-train
+endif
 DIST      = $(ROOT)/dist/$(APP)
 OUT       = $(ROOT)/build/$(TARGET)/$(APP)
 RUNTIME   = $(ROOT)/runtime
@@ -19,7 +26,7 @@ RUNTIME   = $(ROOT)/runtime
 # alongside the Makefile (PAKs etc. are usually user-supplied).
 GAME_ASSETS = $(wildcard *.wad *.pak *.dat *.png)
 
-SRCS        = $(wildcard engine/*.c)
+SRCS        = $(filter-out $(if $(filter 1,$(PGO_TRAIN)),,engine/pgo_train.c),$(wildcard engine/*.c))
 SRCS_CXX    =
 
 # Engine was written in the 90s — relax the warning diet so vanilla
@@ -48,9 +55,42 @@ CFLAGS += -ffast-math -fno-math-errno -fno-trapping-math
 CFLAGS  += -O3 -flto=auto
 LDFLAGS += -O3 -flto=auto
 
+PGO_FLAGS ?= -fprofile-partial-training
+# These files are compiled without their counters: with them GCC sums texture gradients, clip planes and positions in
+# another order (-ffast-math), and a few pictures differ in single pixels.
+PGO_SKIP  ?= d_edge r_main cl_main
+
 .DEFAULT_GOAL := all
 
+# Order of the hot functions in memory: fewer conflicts in the instruction cache. Made from recorded runs of the
+# finished build; names that no longer exist are ignored.
+ifneq ($(PGO_TRAIN),1)
+FUNC_ORDER := $(wildcard pgo/function-order.txt)
+endif
 include $(SDK_DIR)/sdk.mk
+
+# ── Execution profile ────────────────────────────────────────────────
+# GCC mixes the name of the object file into the profile IDs of static functions, so training and use both give
+# the objects the made-up name PGO_KEY + path (-dumpdir); a build does not depend on where the tree lies.
+# A function that has changed since the training is compiled without its profile, with a warning. Functions that the
+# training never entered stay optimized for speed
+# (-fprofile-partial-training): other maps, monsters and weapons use them.
+PGO_DIR := $(CURDIR)/pgo
+PGO_KEY := /quake-profile/
+PGO_ALL := $(APP_OBJS) $(OF_INIT_OBJ) $(OF_SDL2_OBJ)
+pgo_name = -dumpdir $(PGO_KEY)$(filter-out ./,$(dir $(@:$(OBJ_DIR)/%=%)))
+ifeq ($(PGO_TRAIN),1)
+$(PGO_ALL): CFLAGS += -fno-lto -fprofile-generate -fprofile-info-section=gcov_info -fprofile-update=single $(pgo_name)
+$(call sdk_app_object,engine/pgo_train.c): CFLAGS += -fno-profile-generate -fno-profile-arcs -fno-profile-values
+LDFLAGS := $(filter-out -flto%,$(LDFLAGS)) -Wl,--wrap=Con_Printf
+LIBS := -Wl,--start-group -lgcov -lc -lm -lgcc -Wl,--end-group
+else ifeq ($(PGO),1)
+PGO_OBJS := $(filter-out $(PGO_SKIP:%=$(OBJ_DIR)/engine/%.o),$(foreach o,$(PGO_ALL),$(if $(wildcard $(PGO_DIR)$(PGO_KEY)$(o:$(OBJ_DIR)/%.o=%.gcda)),$(o))))
+ifneq ($(PGO_OBJS),)
+$(PGO_OBJS): CFLAGS += -fprofile-use=$(PGO_DIR) $(pgo_name) -fprofile-correction $(PGO_FLAGS) -Wno-error=coverage-mismatch
+$(PGO_OBJS): $(OBJ_DIR)/%.o: $(PGO_DIR)$(PGO_KEY)%.gcda
+endif
+endif
 
 all: $(OBJ_DIR)/app.elf release
 	@$(SIZE) $<

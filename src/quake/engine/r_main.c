@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "r_local.h"
 #include "d_local.h"
 #include "of_emit.h"
+#include "of_cache.h"
 #include "sysreg_stub.h"
 
 //define	PASSAGES
@@ -122,6 +123,10 @@ void R_MarkLeaves (void);
 static void R_ClearTopNodeMemo (void);
 
 extern int pq_gpu_zwrite_pending;
+extern cvar_t pq_gpu_world_light;
+extern int D_PolysetHWTriangles (void);
+/* Draw the models before the world, see d_local.h.  0 = after it. */
+cvar_t	pq_models_first = {"pq_models_first", "1"};
 
 cvar_t	r_draworder = {"r_draworder","0"};
 cvar_t	r_clearcolor = {"r_clearcolor","2"};
@@ -248,6 +253,7 @@ void R_Init (void)
 	Cvar_RegisterVariable (&r_drawentities);
 	Cvar_RegisterVariable (&r_drawviewmodel);
 	Cvar_RegisterVariable (&r_drawparticles);
+	Cvar_RegisterVariable (&pq_models_first);
 	Cvar_RegisterVariable (&r_hwspan);
 	Cvar_RegisterVariable (&r_hwzspan);
 	Cvar_RegisterVariable (&r_hwspan_queue);
@@ -376,6 +382,7 @@ extern void R_BspCache_Init(void);
 
 void R_NewMap (void)
 {
+	extern void	R_ClearLightSpots (void);
 	int		i;
 
 	R_ClearTopNodeMemo ();
@@ -773,6 +780,8 @@ PQ_HOT void R_DrawEntitiesOnList (void)
 					lighting.shadelight = 192 - lighting.ambientlight;
 
 				R_AliasDrawModel (&lighting);
+				if (d_mf_draw)
+					D_ModelsCommit ();
 			}
 
 			break;
@@ -1118,6 +1127,47 @@ void R_DrawBEntitiesOnList (void)
 
 /*
 ================
+R_ModelsFirst
+
+Can the CPU draw this view's models before the GPU draws the world?  Not if
+the GPU draws the models, or if something else needs the depth of the world:
+sprites and live particles.
+================
+*/
+static int R_ModelsFirst (void)
+{
+	extern struct particle_s	*active_particles;
+	int							i;
+
+	if (!pq_models_first.value || !D_ModelsFirstOk () ||
+		D_PolysetHWTriangles () || r_world_tris || of_emit_fasttex_active () ||
+		(int)pq_gpu_world_light.value == 1 || r_drawflat.value ||
+		r_drawpolys || r_drawculledpolys)
+		return 0;
+	if (r_drawparticles.value && active_particles)
+		return 0;
+	if (r_drawentities.value)
+		for (i=0 ; i<cl_numvisedicts ; i++)
+			if (cl_visedicts[i]->model->type == mod_sprite)
+				return 0;
+	return 1;
+}
+
+static void R_DrawModelsFirst (void)
+{
+	vec3_t		oldorigin;
+	entity_t	*oldentity = currententity;
+
+	VectorCopy (modelorg, oldorigin);
+	D_ModelsBegin ();
+	R_DrawEntitiesOnList ();
+	D_ModelsEnd ();
+	VectorCopy (oldorigin, modelorg);
+	currententity = oldentity;
+}
+
+/*
+================
 R_EdgeDrawing
 ================
 */
@@ -1140,6 +1190,7 @@ float r_t_surfz = 0;		/* D_DrawZSpans += from d_edge.c */
 float r_t_surfsky = 0;		/* D_DrawSkyScans8 += from d_edge.c */
 float r_t_surfturb = 0;		/* Turbulent8 += from d_edge.c */
 int r_c_surfmiss = 0;		/* surface-cache rebuilds this frame */
+static float r_t_models = 0;	/* models drawn before the world, in 'edges' */
 static float r_prof_t0;   /* R_RenderView_ phase timer */
 static float r_prof_t1;   /* R_EdgeDrawing phase timer (nested under 'edges') */
 extern cvar_t host_speeds;
@@ -1185,7 +1236,7 @@ PQ_HOT void R_EdgeDrawing (void)
 	r_gpu_world_direct_active = ((int)r_gpuworld.value != 0) &&
 		of_emit_supports(OF_EMIT_CAP_TRIANGLES);
 	if (r_gpu_world_direct_active)
-		of_emit_clear(OF_EMIT_CLEAR_COLOR,
+		VID_SyncFrame (), of_emit_clear(OF_EMIT_CLEAR_COLOR,
 		              (uint16_t)((int)r_clearcolor.value & 0xFF), 0);
 #else
 	r_gpu_world_direct_active = 0;
@@ -1215,6 +1266,15 @@ PQ_HOT void R_EdgeDrawing (void)
 	if (R_PROF) r_t_bent = Sys_FloatTime () - r_prof_t1;
 	SNDDMA_FillRing();
 
+	/* The BSP walk has added the static models to the list by now. */
+	d_mf_on = R_ModelsFirst ();
+	if (d_mf_on)
+	{
+		if (R_PROF) r_prof_t1 = Sys_FloatTime ();
+		R_DrawModelsFirst ();
+		r_t_models = R_PROF ? Sys_FloatTime () - r_prof_t1 : 0;
+		SNDDMA_FillRing();
+	}
 
 	if (R_PROF) r_prof_t1 = Sys_FloatTime ();
 	if (!(r_drawpolys | r_drawculledpolys))
@@ -1232,9 +1292,10 @@ r_refdef must be set before the first call
 */
 void R_RenderView_ (void)
 {
-	byte	warpbuffer[WARP_WIDTH * WARP_HEIGHT];
-
-	r_warpbuffer = warpbuffer;
+	/* d_scan.c owns the storage; rasterizing into it goes through the
+	 * uncached alias, like the real framebuffer, so GPU writes and CPU
+	 * writes cannot collide in a D-cache line. */
+	r_warpbuffer = (byte *)of_uncached (d_warpbuffer);
 
 
 	if (R_PROF) r_prof_t0 = Sys_FloatTime ();
@@ -1262,6 +1323,7 @@ SetVisibilityByPassages ();
 	{
 		static qboolean zclear_started = false;
 		if (!zclear_started) {
+			VID_SyncFrame ();
 			of_emit_clear(OF_EMIT_CLEAR_DEPTH, 0, 0);
 			of_emit_finish();
 			zclear_started = true;
@@ -1286,8 +1348,14 @@ SetVisibilityByPassages ();
 	 * transform/cull/pack overlaps the GPU world fill instead. */
 
 	if (R_PROF) r_prof_t0 = Sys_FloatTime ();
-	R_DrawEntitiesOnList ();
+	if (!d_mf_on)
+		R_DrawEntitiesOnList ();
 	if (R_PROF) r_t_alias = Sys_FloatTime () - r_prof_t0;
+	if (R_PROF && d_mf_on)
+	{
+		r_t_alias = r_t_models;
+		r_t_edges -= r_t_models;
+	}
 
 	extern int pq_noz_mode;
 	pq_noz_mode = 1;
@@ -1296,12 +1364,8 @@ SetVisibilityByPassages ();
 	if (R_PROF) r_t_view = Sys_FloatTime () - r_prof_t0;
 	pq_noz_mode = 0;
 
-	if (pq_gpu_zwrite_pending)
-	{
-		of_emit_finish();
-		pq_gpu_zwrite_pending = 0;
-	}
-
+	/* D_StartParticles retires the queue for the particle loop; frames that
+	 * draw none keep overlapping the GPU. */
 	if (R_PROF) r_prof_t0 = Sys_FloatTime ();
 	if (r_drawparticles.value)
 		R_DrawParticles ();
@@ -1325,7 +1389,10 @@ SetVisibilityByPassages ();
 	/* Queue z-buffer clear for the next frame.  VID_Update places the flip
 	 * after this command, so the next frame's wait-sync also retires the
 	 * clear without a separate CPU-side memset. */
-	of_emit_clear(OF_EMIT_CLEAR_DEPTH, 0, 0);
+	if (d_mf_on)
+		D_ModelsClearDepth ();
+	else
+		of_emit_clear(OF_EMIT_CLEAR_DEPTH, 0, 0);
 }
 
 void R_RenderView (void)

@@ -206,6 +206,7 @@ void of_emit_kick(void);    /* publish queued commands without waiting */
  * D_SCAlloc later reuses a queued surface-cache block in the same frame. */
 void of_emit_publish(void);
 void of_emit_prepare_framebuffer_for_cpu(void);
+void of_emit_clear_depth_rect(int x, int y, int w, int h);
 void of_emit_texture_cache_flush(void);
 /* Number of texture-cache flushes issued to the GPU so far. */
 extern uint32_t of_emit_tex_flush_epoch;

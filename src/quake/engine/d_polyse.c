@@ -62,97 +62,19 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define D_ALIAS_GOURAUD 1
 #endif
 
-// TODO: put in span spilling to shrink list size
-// !!! if this is changed, it must be changed in d_polysa.s too !!!
-#define DPS_MAXSPANS			MAXHEIGHT+1	
-									// 1 extra for spanpackage that marks end
-
-// !!! if this is changed, it must be changed in asm_draw.h too !!!
-typedef struct {
-	void			*pdest;
-	short			*pz;
-	int				count;
-	byte			*ptex;
-	int				sfrac, tfrac, light, zi;
-} spanpackage_t;
-
-typedef struct {
-	int		isflattop;
-	int		numleftedges;
-	int		*pleftedgevert0;
-	int		*pleftedgevert1;
-	int		*pleftedgevert2;
-	int		numrightedges;
-	int		*prightedgevert0;
-	int		*prightedgevert1;
-	int		*prightedgevert2;
-} edgetable;
-
-int	r_p0[6], r_p1[6], r_p2[6];
-
 byte		*d_pcolormap;
 
 int			d_aflatcolor;
 int			d_xdenom;
 
-edgetable	*pedgetable;
-
-edgetable	edgetables[12] = {
-	{0, 1, r_p0, r_p2, NULL, 2, r_p0, r_p1, r_p2 },
-	{0, 2, r_p1, r_p0, r_p2,   1, r_p1, r_p2, NULL},
-	{1, 1, r_p0, r_p2, NULL, 1, r_p1, r_p2, NULL},
-	{0, 1, r_p1, r_p0, NULL, 2, r_p1, r_p2, r_p0 },
-	{0, 2, r_p0, r_p2, r_p1,   1, r_p0, r_p1, NULL},
-	{0, 1, r_p2, r_p1, NULL, 1, r_p2, r_p0, NULL},
-	{0, 1, r_p2, r_p1, NULL, 2, r_p2, r_p0, r_p1 },
-	{0, 2, r_p2, r_p1, r_p0,   1, r_p2, r_p0, NULL},
-	{0, 1, r_p1, r_p0, NULL, 1, r_p1, r_p2, NULL},
-	{1, 1, r_p2, r_p1, NULL, 1, r_p0, r_p1, NULL},
-	{1, 1, r_p1, r_p0, NULL, 1, r_p2, r_p0, NULL},
-	{0, 1, r_p0, r_p2, NULL, 1, r_p0, r_p1, NULL},
-};
-
-// FIXME: some of these can become statics
-int				a_sstepxfrac, a_tstepxfrac, r_lstepx, a_ststepxwhole;
-int				r_sstepx, r_tstepx, r_lstepy, r_sstepy, r_tstepy;
-int				r_zistepx, r_zistepy;
-int				d_aspancount, d_countextrastep;
-
-spanpackage_t			*a_spans;
-spanpackage_t			*d_pedgespanpackage;
-static int				ystart;
-byte					*d_pdest, *d_ptex;
-short					*d_pz;
-int						d_sfrac, d_tfrac, d_light, d_zi;
-int						d_ptexextrastep, d_sfracextrastep;
-int						d_tfracextrastep, d_lightextrastep, d_pdestextrastep;
-int						d_lightbasestep, d_pdestbasestep, d_ptexbasestep;
-int						d_sfracbasestep, d_tfracbasestep;
-int						d_ziextrastep, d_zibasestep;
-int						d_pzextrastep, d_pzbasestep;
-
-typedef struct {
-	int		quotient;
-	int		remainder;
-} adivtab_t;
-
-static adivtab_t	adivtab[32*32] = {
-#include "adivtab.h"
-};
-
 byte	*skintable[MAX_LBM_HEIGHT];
 int		skinwidth;
 byte	*skinstart;
 
-void D_PolysetDrawSpans8 (spanpackage_t *pspanpackage);
-void D_PolysetDrawSpans8_NoZ (spanpackage_t *pspanpackage);
-void D_PolysetCalcGradients (int skinwidth);
+static inline int D_ModelsPixel (int u, int v, int z);
 void D_DrawSubdiv (void);
 void D_DrawNonSubdiv (void);
 void D_PolysetRecursiveTriangle (int *p1, int *p2, int *p3);
-void D_PolysetSetEdgeTable (void);
-void D_RasterizeAliasPolySmooth (void);
-void D_PolysetScanLeftEdge (int height);
 
 int pq_noz_mode;
 extern cvar_t pq_gpu_zwrite;
@@ -191,10 +113,8 @@ D_PolysetDraw
 */
 void D_PolysetDraw (void)
 {
-	static spanpackage_t	spans[DPS_MAXSPANS + 1 + 1];
-
-
-	a_spans = &spans[0];
+	if (d_mf_draw && !d_mf_synced)
+		D_ModelsSync ();
 
 	if (r_affinetridesc.drawtype)
 	{
@@ -217,6 +137,8 @@ void D_PolysetDrawFinalVerts (finalvert_t *fv, int numverts)
 	int		i, z;
 	short	*zbuf;
 
+	if (d_mf_draw && !d_mf_synced)
+		D_ModelsSync ();
 	if (pq_gpu_zwrite_pending)
 	{
 		of_emit_prepare_framebuffer_for_cpu();
@@ -232,7 +154,15 @@ void D_PolysetDrawFinalVerts (finalvert_t *fv, int numverts)
 		{
 			z = fv->v[5]>>16;
 			zbuf = zspantable[fv->v[1]] + fv->v[0];
-			if (z >= *zbuf)
+			if (d_mf_draw)
+			{
+				if (D_ModelsPixel (fv->v[0], fv->v[1], z))
+				{
+					*(d_viewbuffer + d_scantable[fv->v[1]] + fv->v[0]) =
+						(pixel_t)((byte *)acolormap)[skintable[fv->v[3]>>16][fv->v[2]>>16] + (fv->v[4] & 0xFF00)];
+				}
+			}
+			else if (z >= *zbuf)
 			{
 				int		pix;
 
@@ -284,6 +214,13 @@ void D_DrawSubdiv (void)
 			continue;
 		}
 
+		if (d_mf_corners)
+		{
+			D_ModelsBox (index0->v);
+			D_ModelsBox (index1->v);
+			D_ModelsBox (index2->v);
+		}
+
 		d_pcolormap = &((byte *)acolormap)[index0->v[4] & 0xFF00];
 
 		if (ptri[i].facesfront)
@@ -314,6 +251,410 @@ void D_DrawSubdiv (void)
 	}
 }
 
+
+/*
+===============================================================================
+
+TRIANGLES
+
+Most triangles of a model have two to four rows with a few pixels each.  Both
+edges are walked at the same time and every row is drawn at once.  Gradients
+are only computed for triangles that have a pixel, and the values at the start
+of a row come from the first vertex of the left edge.
+
+===============================================================================
+*/
+
+enum {
+	DT_NOZ,			/* the weapon: GPU spans without depth */
+	DT_FIRST,		/* before the world: depth test against d_mf_cells, the depth
+					 * buffer gets 1/z + 1 for the GPU */
+	DT_ZBUFFER		/* after the world: depth test against the depth buffer */
+};
+
+/* An edge is at x0 + ceil (k * dx / dy) after k rows.  In 12.20 fixed point,
+ * started just below the next pixel, one addition per row gives exactly this.
+ * Short edges use a table: a step that is too small by less than |dx| units
+ * still gives the same pixels. */
+#define DT_ONE			(1 << 20)
+#define DT_EDGE(x)		((x) * DT_ONE + DT_ONE - 1)
+#define DT_I4(n)		DT_ONE / (n), DT_ONE / ((n) + 1), DT_ONE / ((n) + 2), DT_ONE / ((n) + 3)
+
+static const int	dt_inverse[28] = {
+	0, DT_ONE, DT_ONE / 2, DT_ONE / 3, DT_I4 (4), DT_I4 (8), DT_I4 (12), DT_I4 (16), DT_I4 (20), DT_I4 (24)
+};
+
+static inline int D_EdgeStep (const finalvert_t *from, const finalvert_t *to)
+{
+	int		dx = to->v[0] - from->v[0];
+	int		dy = to->v[1] - from->v[1];
+
+	if (dy < (int)(sizeof(dt_inverse) / sizeof(dt_inverse[0])))
+		return dx * dt_inverse[dy] + (dx & (dx >> 31));
+	return dx * DT_ONE / dy - (dx < 0);
+}
+
+/* s of a vertex; on the back half of the skin the seam lies on the other side */
+#define DT_SEAM(v)		(-(((v)->flags & ALIAS_ONSEAM) != 0) & seamfix)
+
+/* spans of this length on access the depth buffer by words */
+#define DT_PAIRSPAN		4
+
+typedef unsigned int __attribute__((__may_alias__)) dtword_t;
+
+/* The rows of one weapon polygon. */
+static void D_DrawRowsNoZ (const aliasrow_t *row, int n, int sstep, int tstep, int lstep)
+{
+#if D_USE_GPU_ALIAS || D_USE_GPU_ALIAS_NOZ
+	static of_emit_span_t	sp;		// fields not assigned below stay zero
+
+	if (VID_EmitPolygonRows (row, n, sstep, tstep, r_affinetridesc.skinwidth))
+		return;
+
+	sp.sstep     = sstep;
+	sp.tstep     = tstep;
+	sp.flags     = OF_EMIT_COLORMAP;
+	sp.fb_stride = 1;
+	sp.tex_width = (uint16_t)r_affinetridesc.skinwidth;
+	for ( ; n ; n--, row++)
+	{
+		sp.fb_addr  = (uint32_t)(uintptr_t)row->pdest;
+		sp.tex_addr = (uint32_t)(uintptr_t)row->ptex;
+		sp.s        = row->sfrac;
+		sp.t        = row->tfrac;
+		sp.count    = (uint16_t)row->count;
+		sp.light    = (uint8_t)((row->light >> 8) & 0x3F);
+		of_emit_span(&sp);
+	}
+#else
+	for ( ; n ; n--, row++)
+	{
+		int		i, s = row->sfrac, t = row->tfrac, light = row->light;
+
+		for (i=0 ; i<row->count ; i++)
+		{
+			row->pdest[i] = host_colormap[row->ptex[(s >> 16) + (t >> 16) * r_affinetridesc.skinwidth] + (light & 0xFF00)];
+			s += sstep;
+			t += tstep;
+			light += lstep;
+		}
+	}
+#endif
+}
+
+static inline __attribute__((always_inline)) void D_DrawTriangles (const int mode)
+{
+	static aliasrow_t			rows[MAXHEIGHT];
+	const finalvert_t *const	verts = r_affinetridesc.pfinalverts;
+	const mtriangle_t			*tri = r_affinetridesc.ptriangles;
+	const mtriangle_t *const	tend = tri + r_affinetridesc.numtriangles;
+	byte *const					skin = r_affinetridesc.pskin;
+	const int					skinw = r_affinetridesc.skinwidth;
+	const byte *const			cmap = host_colormap;
+	byte *const					vbuf = (byte *)d_viewbuffer;
+	short *const				zbuf = d_pzbuffer;
+	const int					width = screenwidth;
+	const unsigned				base = d_mf_base;
+	const int					box = d_mf_corners;
+
+	for ( ; tri != tend ; tri++)
+	{
+	// the rounding of the gradients depends on the order of the vertices, so
+	// v0, v1, v2 are the ones of the model.  a, b, c are the same, turned: a is
+	// the top (the left one of two), b follows on the right side, c on the left.
+		const finalvert_t	*v0 = verts + tri->vertindex[0];
+		const finalvert_t	*v1 = verts + tri->vertindex[1];
+		const finalvert_t	*v2 = verts + tri->vertindex[2];
+		const finalvert_t	*a, *b, *c, *left;
+		int		dx02 = v0->v[0] - v2->v[0], dy02 = v0->v[1] - v2->v[1];
+		int		dx01 = v0->v[0] - v1->v[0], dy01 = v0->v[1] - v1->v[1];
+		int		denom = dy01 * dx02 - dx01 * dy02;
+		int		y, yb, yc, yend, ylast;
+		int		xl, xr, xlstep, xrstep;
+		int		ls = 0, lt = 0, lstart = 0;
+		int		sx = 0, sy = 0, tx = 0, ty = 0, lx = 0, ly = 0, zx = 0, zy = 0;
+		int		seamfix = 0, ready = 0, n = 0;
+
+		if (denom >= 0)
+			continue;			// the back, or no area at all
+
+		if (box)
+		{
+			D_ModelsBox (v0->v);
+			D_ModelsBox (v1->v);
+			D_ModelsBox (v2->v);
+		}
+
+		if (dy01 > 0)
+		{
+			if (v2->v[1] < v1->v[1])
+				a = v2, b = v0, c = v1;
+			else
+				a = v1, b = v2, c = v0;
+		}
+		else if (dy02 < 0)
+			a = v0, b = v1, c = v2;
+		else
+			a = v2, b = v0, c = v1;
+
+		y = a->v[1];
+		yb = b->v[1];
+		yc = c->v[1];
+		left = a;
+		xl = DT_EDGE (a->v[0]);
+		xlstep = D_EdgeStep (a, c);
+		if (yb == y)
+		{
+			xr = DT_EDGE (b->v[0]);
+			xrstep = D_EdgeStep (b, c);
+			yend = ylast = yc;
+		}
+		else
+		{
+			xr = xl;
+			xrstep = D_EdgeStep (a, b);
+			yend = yb < yc ? yb : yc;
+			ylast = yb < yc ? yc : yb;
+		}
+
+		while (1)
+		{
+			do
+			{
+				int		x = xl >> 20;
+				int		count = (xr >> 20) - x;
+
+				if (count > 0)
+				{
+					int		s, t, light, z, dx, dy;
+
+					if (!ready)
+					{
+						float	inv = 1.0f / (float)denom;
+						float	p00 = dx02, p01 = dy02;
+						float	p10 = v1->v[0] - v2->v[0], p11 = v1->v[1] - v2->v[1];
+						float	t0, t1, f;
+						int		s0 = v0->v[2], s1 = v1->v[2], s2 = v2->v[2];
+
+					// the products are fused in a fixed way, so that every
+					// compiler and every option gives the same values
+#define DT_STEPX	(__builtin_fmaf (t1, p01, -(t0 * p11)) * inv)
+#define DT_STEPY	(__builtin_fmaf (-t1, p00, t0 * p10) * inv)
+						ready = 1;
+						ls = left->v[2];
+						lt = left->v[3];
+						if (!tri->facesfront)
+						{
+							seamfix = r_affinetridesc.seamfixupX16;
+							s0 += DT_SEAM (v0);
+							s1 += DT_SEAM (v1);
+							s2 += DT_SEAM (v2);
+							ls += DT_SEAM (left);
+						}
+						if (left != a)
+						{
+							ls &= ~0xFFFF;
+							lt &= ~0xFFFF;
+						}
+
+						t0 = s0 - s2;
+						t1 = s1 - s2;
+						sx = (int)DT_STEPX;
+						sy = (int)DT_STEPY;
+						t0 = v0->v[3] - v2->v[3];
+						t1 = v1->v[3] - v2->v[3];
+						tx = (int)DT_STEPX;
+						ty = (int)DT_STEPY;
+					// ceil () for light so positive steps are exaggerated, negative
+					// steps diminished, pushing us away from underflow toward
+					// overflow.  Underflow is very visible, overflow is very
+					// unlikely, because of ambient lighting
+						t0 = v0->v[4] - v2->v[4];
+						t1 = v1->v[4] - v2->v[4];
+						f = DT_STEPX;
+						lx = (int)f;
+						lx += f > (float)lx;
+						f = DT_STEPY;
+						ly = (int)f;
+						ly += f > (float)ly;
+						if (mode != DT_NOZ)
+						{
+							t0 = v0->v[5] - v2->v[5];
+							t1 = v1->v[5] - v2->v[5];
+							zx = (int)DT_STEPX;
+							zy = (int)DT_STEPY;
+						}
+#undef DT_STEPX
+#undef DT_STEPY
+					// along an edge that goes to the left, light is biased toward
+					// overflow as well
+						lstart = lx + (xlstep >> 31);
+					}
+
+					dx = x - left->v[0];
+					dy = y - left->v[1];
+					s = ls + dy * sy + dx * sx;
+					t = lt + dy * ty + dx * tx;
+					light = left->v[4] + dy * ly + dx * lstart;
+					z = left->v[5] + dy * zy + dx * zx;
+
+					if (mode == DT_NOZ)
+					{
+						aliasrow_t	*row = &rows[n++];
+
+						row->pdest = vbuf + y * width + x;
+						row->ptex = skin + (s >> 16) + (t >> 16) * skinw;
+						row->count = count;
+						row->sfrac = s & 0xFFFF;
+						row->tfrac = t & 0xFFFF;
+						row->light = light;
+					}
+					else if (mode == DT_FIRST)
+					{
+					// D_ModelsFirstOk: one row has the same length in both buffers
+						int			ofs = y * width + x;
+						byte		*pdest = vbuf + ofs;
+						short		*pz = zbuf + ofs;
+						unsigned	*cell = d_mf_cells + ofs, *cend = cell + count;
+
+					// a pixel with a negative 1/z was always hidden by the
+					// cleared depth buffer
+						do
+						{
+							int			zi = z >> 16;
+							unsigned	key = base + zi;
+
+							if (key >= *cell && z >= 0)
+							{
+								*cell = key;
+								*pz = zi + 1;
+								*pdest = cmap[skin[(s >> 16) + (t >> 16) * skinw] + (light & 0xFF00)];
+							}
+							pdest++;
+							pz++;
+							z += zx;
+							light += lx;
+							s += sx;
+							t += tx;
+						} while (++cell != cend);
+					}
+					else
+					{
+						byte	*pdest = vbuf + y * width + x;
+						short	*pz = zbuf + y * (int)d_zwidth + x;
+
+						if (pq_gpu_zwrite_pending)
+						{
+							of_emit_prepare_framebuffer_for_cpu();
+							pq_gpu_zwrite_pending = 0;
+						}
+
+#define DT_COLOR	cmap[skin[(s >> 16) + (t >> 16) * skinw] + (light & 0xFF00)]
+#define DT_STEP		z += zx; light += lx; s += sx; t += tx
+#define DT_PIXEL						\
+	if ((z >> 16) >= *pz)				\
+	{									\
+		*pz = z >> 16;					\
+		*pdest = DT_COLOR;				\
+	}									\
+	pdest++;							\
+	pz++;								\
+	DT_STEP;
+
+					// the depth buffer is uncached, so each access is a bus
+					// transaction: longer spans read and write the words that lie
+					// wholly inside them as one word each
+						if (count < DT_PAIRSPAN)
+						{
+							do
+							{
+								DT_PIXEL
+							} while (--count);
+						}
+						else
+						{
+							do
+							{
+								if (count >= 2 && !((uintptr_t)pz & 2))
+								{
+								// pz[0] is the low half (little-endian)
+									unsigned	zold, znew;
+
+									zold = znew = *(dtword_t *)pz;
+									if ((z >> 16) >= (short)zold)
+									{
+										znew = (znew & 0xFFFF0000) | ((z >> 16) & 0xFFFF);
+										pdest[0] = DT_COLOR;
+									}
+									DT_STEP;
+									if ((z >> 16) >= (short)(zold >> 16))
+									{
+										znew = (znew & 0xFFFF) | ((unsigned)(z >> 16) << 16);
+										pdest[1] = DT_COLOR;
+									}
+									DT_STEP;
+									if (znew != zold)
+										*(dtword_t *)pz = znew;
+									pdest += 2;
+									pz += 2;
+									count -= 2;
+								}
+								else
+								{
+									DT_PIXEL
+									count--;
+								}
+							} while (count > 0);
+						}
+#undef DT_COLOR
+#undef DT_STEP
+#undef DT_PIXEL
+					}
+				}
+				xl += xlstep;
+				xr += xrstep;
+			} while (++y != yend);
+
+			if (y == ylast)
+				break;
+			yend = ylast;
+			if (yb < yc)
+			{
+				xr = DT_EDGE (b->v[0]);
+				xrstep = D_EdgeStep (b, c);
+			}
+			else
+			{
+			// the second left edge starts without the fraction of the texture
+			// coordinates (only clipped triangles have one)
+				left = c;
+				xl = DT_EDGE (c->v[0]);
+				xlstep = D_EdgeStep (c, b);
+				ls = (c->v[2] + DT_SEAM (c)) & ~0xFFFF;
+				lt = c->v[3] & ~0xFFFF;
+				lstart = lx + (xlstep >> 31);
+			}
+		}
+
+		if (mode == DT_NOZ && n)
+			D_DrawRowsNoZ (rows, n, sx, tx, lx);
+	}
+}
+
+PQ_HOT static __attribute__((noinline)) void D_TrianglesNoZ (void)
+{
+	D_DrawTriangles (DT_NOZ);
+}
+
+PQ_HOT static __attribute__((noinline)) void D_TrianglesFirst (void)
+{
+	D_DrawTriangles (DT_FIRST);
+}
+
+PQ_HOT static __attribute__((noinline)) void D_TrianglesZBuffer (void)
+{
+	D_DrawTriangles (DT_ZBUFFER);
+}
 
 /*
 ================
@@ -443,35 +784,14 @@ void D_DrawNonSubdiv (void)
 		return;
 	}
 #endif
-	for (i = 0; i < lnumtriangles; i++, ptri++) {
-		index0 = pfv + ptri->vertindex[0];
-		index1 = pfv + ptri->vertindex[1];
-		index2 = pfv + ptri->vertindex[2];
-
-		d_xdenom = (index0->v[1]-index1->v[1]) *
-		           (index0->v[0]-index2->v[0]) -
-		           (index0->v[0]-index1->v[0]) *
-		           (index0->v[1]-index2->v[1]);
-		if (d_xdenom >= 0)
-			continue;
-
-		/* Mode 1/0 — CPU edge walker feeds either GPU affine spans or
-		 * pure CPU scanlines (guarded below in D_PolysetDrawSpans8).
-		 * Field-by-field copies: a memcpy here becomes a library call. */
-		r_p0[0] = index0->v[0]; r_p0[1] = index0->v[1]; r_p0[2] = index0->v[2];
-		r_p0[3] = index0->v[3]; r_p0[4] = index0->v[4]; r_p0[5] = index0->v[5];
-		r_p1[0] = index1->v[0]; r_p1[1] = index1->v[1]; r_p1[2] = index1->v[2];
-		r_p1[3] = index1->v[3]; r_p1[4] = index1->v[4]; r_p1[5] = index1->v[5];
-		r_p2[0] = index2->v[0]; r_p2[1] = index2->v[1]; r_p2[2] = index2->v[2];
-		r_p2[3] = index2->v[3]; r_p2[4] = index2->v[4]; r_p2[5] = index2->v[5];
-		if (!ptri->facesfront) {
-			if (index0->flags & ALIAS_ONSEAM) r_p0[2] += r_affinetridesc.seamfixupX16;
-			if (index1->flags & ALIAS_ONSEAM) r_p1[2] += r_affinetridesc.seamfixupX16;
-			if (index2->flags & ALIAS_ONSEAM) r_p2[2] += r_affinetridesc.seamfixupX16;
-		}
-		D_PolysetSetEdgeTable ();
-		D_RasterizeAliasPolySmooth ();
-	}
+	/* Mode 1/0: the CPU walks the edges, and draws the pixels itself (world)
+	 * or as GPU affine spans (weapon). */
+	if (pq_noz_mode)
+		D_TrianglesNoZ ();
+	else if (d_mf_draw)
+		D_TrianglesFirst ();
+	else
+		D_TrianglesZBuffer ();
 }
 
 
@@ -542,7 +862,13 @@ split:
 
 	z = new[5]>>16;
 	zbuf = zspantable[new[1]] + new[0];
-	if (z >= *zbuf)
+	if (d_mf_draw)
+	{
+		if (D_ModelsPixel (new[0], new[1], z))
+			*(d_viewbuffer + d_scantable[new[1]] + new[0]) =
+				(pixel_t)d_pcolormap[skintable[new[3]>>16][new[2]>>16]];
+	}
+	else if (z >= *zbuf)
 	{
 		int		pix;
 
@@ -586,201 +912,6 @@ void D_PolysetUpdateTables (void)
 }
 
 
-#if	!id386
-
-/*
-===================
-D_PolysetScanLeftEdge
-====================
-*/
-PQ_HOT void D_PolysetScanLeftEdge (int height)
-{
-
-	do
-	{
-		d_pedgespanpackage->pdest = d_pdest;
-		d_pedgespanpackage->pz = d_pz;
-		d_pedgespanpackage->count = d_aspancount;
-		d_pedgespanpackage->ptex = d_ptex;
-
-		d_pedgespanpackage->sfrac = d_sfrac;
-		d_pedgespanpackage->tfrac = d_tfrac;
-
-	// FIXME: need to clamp l, s, t, at both ends?
-		d_pedgespanpackage->light = d_light;
-		d_pedgespanpackage->zi = d_zi;
-
-		d_pedgespanpackage++;
-
-		errorterm += erroradjustup;
-		if (errorterm >= 0)
-		{
-			d_pdest += d_pdestextrastep;
-			d_pz += d_pzextrastep;
-			d_aspancount += d_countextrastep;
-			d_ptex += d_ptexextrastep;
-			d_sfrac += d_sfracextrastep;
-			d_ptex += d_sfrac >> 16;
-
-			d_sfrac &= 0xFFFF;
-			d_tfrac += d_tfracextrastep;
-			if (d_tfrac & 0x10000)
-			{
-				d_ptex += r_affinetridesc.skinwidth;
-				d_tfrac &= 0xFFFF;
-			}
-			d_light += d_lightextrastep;
-			d_zi += d_ziextrastep;
-			errorterm -= erroradjustdown;
-		}
-		else
-		{
-			d_pdest += d_pdestbasestep;
-			d_pz += d_pzbasestep;
-			d_aspancount += ubasestep;
-			d_ptex += d_ptexbasestep;
-			d_sfrac += d_sfracbasestep;
-			d_ptex += d_sfrac >> 16;
-			d_sfrac &= 0xFFFF;
-			d_tfrac += d_tfracbasestep;
-			if (d_tfrac & 0x10000)
-			{
-				d_ptex += r_affinetridesc.skinwidth;
-				d_tfrac &= 0xFFFF;
-			}
-			d_light += d_lightbasestep;
-			d_zi += d_zibasestep;
-		}
-	} while (--height);
-}
-
-#endif	// !id386
-
-static void FloorDivModInt(int numer, int denom, int *quotient, int *rem)
-{
-	int q, r;
-
-	if (denom <= 0)
-		Sys_Error ("FloorDivModInt: bad denominator %d\n", denom);
-
-	q = numer / denom;
-	r = numer - (q * denom);
-	if (r < 0)
-	{
-		q--;
-		r += denom;
-	}
-
-	*quotient = q;
-	*rem = r;
-}
-
-
-
-/*
-===================
-D_PolysetSetUpForLineScan
-====================
-*/
-void D_PolysetSetUpForLineScan(fixed8_t startvertu, fixed8_t startvertv,
-		fixed8_t endvertu, fixed8_t endvertv)
-{
-	int			tm, tn;
-	adivtab_t	*ptemp;
-
-// TODO: implement x86 version
-
-	errorterm = -1;
-
-	tm = endvertu - startvertu;
-	tn = endvertv - startvertv;
-
-	if (((tm <= 16) && (tm >= -15)) &&
-		((tn <= 16) && (tn >= -15)))
-	{
-		ptemp = &adivtab[((tm+15) << 5) + (tn+15)];
-		ubasestep = ptemp->quotient;
-		erroradjustup = ptemp->remainder;
-		erroradjustdown = tn;
-	}
-	else
-	{
-		FloorDivModInt (tm, tn, &ubasestep, &erroradjustup);
-		erroradjustdown = tn;
-	}
-}
-
-
-#if	!id386
-
-/*
-================
-D_PolysetCalcGradients
-================
-*/
-PQ_HOT void D_PolysetCalcGradients (int skinwidth)
-{
-	float	xstepdenominv, ystepdenominv, t0, t1;
-	float	p01_minus_p21, p11_minus_p21, p00_minus_p20, p10_minus_p20;
-
-	p00_minus_p20 = r_p0[0] - r_p2[0];
-	p01_minus_p21 = r_p0[1] - r_p2[1];
-	p10_minus_p20 = r_p1[0] - r_p2[0];
-	p11_minus_p21 = r_p1[1] - r_p2[1];
-
-	xstepdenominv = 1.0f / (float)d_xdenom;
-
-	ystepdenominv = -xstepdenominv;
-
-// ceil () for light so positive steps are exaggerated, negative steps
-// diminished,  pushing us away from underflow toward overflow. Underflow is
-// very visible, overflow is very unlikely, because of ambient lighting
-	t0 = r_p0[4] - r_p2[4];
-	t1 = r_p1[4] - r_p2[4];
-	{
-		float lx = (t1 * p01_minus_p21 - t0 * p11_minus_p21) * xstepdenominv;
-		float ly = (t1 * p00_minus_p20 - t0 * p10_minus_p20) * ystepdenominv;
-		int ilx = (int)lx;
-		int ily = (int)ly;
-		r_lstepx = ilx + (lx > (float)ilx);
-		r_lstepy = ily + (ly > (float)ily);
-	}
-
-	t0 = r_p0[2] - r_p2[2];
-	t1 = r_p1[2] - r_p2[2];
-	r_sstepx = (int)((t1 * p01_minus_p21 - t0 * p11_minus_p21) *
-			xstepdenominv);
-	r_sstepy = (int)((t1 * p00_minus_p20 - t0* p10_minus_p20) *
-			ystepdenominv);
-
-	t0 = r_p0[3] - r_p2[3];
-	t1 = r_p1[3] - r_p2[3];
-	r_tstepx = (int)((t1 * p01_minus_p21 - t0 * p11_minus_p21) *
-			xstepdenominv);
-	r_tstepy = (int)((t1 * p00_minus_p20 - t0 * p10_minus_p20) *
-			ystepdenominv);
-
-	t0 = r_p0[5] - r_p2[5];
-	t1 = r_p1[5] - r_p2[5];
-	r_zistepx = (int)((t1 * p01_minus_p21 - t0 * p11_minus_p21) *
-			xstepdenominv);
-	r_zistepy = (int)((t1 * p00_minus_p20 - t0 * p10_minus_p20) *
-			ystepdenominv);
-
-#if	id386
-	a_sstepxfrac = r_sstepx << 16;
-	a_tstepxfrac = r_tstepx << 16;
-#else
-	a_sstepxfrac = r_sstepx & 0xFFFF;
-	a_tstepxfrac = r_tstepx & 0xFFFF;
-#endif
-
-	a_ststepxwhole = skinwidth * (r_tstepx >> 16) + (r_sstepx >> 16);
-}
-
-#endif	// !id386
-
-
 #if 0
 byte gelmap[256];
 void InitGel (byte *palette)
@@ -798,608 +929,18 @@ void InitGel (byte *palette)
 #endif
 
 
-#if	!id386
-
-/*
-================
-D_PolysetDrawSpans8
-
-z points into an uncached alias, so each access is a bus transaction. Spans
-of DPS_PAIRSPAN or more pixels read and write the z words that lie wholly
-inside the span as one word each.
-================
-*/
-#define DPS_PAIRSPAN	4
-
-typedef unsigned int __attribute__((__may_alias__)) dpsword_t;
-
-#define DPS_STEP						\
-	lzi += r_zistepx;					\
-	llight += r_lstepx;					\
-	lptex += a_ststepxwhole;			\
-	lsfrac += a_sstepxfrac;				\
-	lptex += lsfrac >> 16;				\
-	lsfrac &= 0xFFFF;					\
-	ltfrac += a_tstepxfrac;				\
-	if (ltfrac & 0x10000)				\
-	{									\
-		lptex += lskinwidth;			\
-		ltfrac &= 0xFFFF;				\
-	}
-
-#define DPS_PIXEL									\
-	if ((lzi >> 16) >= *lpz)						\
-	{												\
-		*lpz = lzi >> 16;							\
-		*lpdest = lcolormap[*lptex + (llight & 0xFF00)];	\
-	}												\
-	lpdest++;										\
-	lpz++;											\
-	DPS_STEP
-
-PQ_HOT void D_PolysetDrawSpans8 (spanpackage_t *pspanpackage)
+/* One pixel of a small model.  True if it is visible so far. */
+static inline int D_ModelsPixel (int u, int v, int z)
 {
-	int		lcount;
-	byte	*lcolormap;
-	int		lskinwidth;
-	int		lerrorterm, laspancount;
-	int		lerrup, lerrdown, lextrastep, lbasestep;
+	unsigned	*cell = d_mf_cells + v * (int)d_zwidth + u;
+	unsigned	key = d_mf_base + z;
 
-	if (pq_gpu_zwrite_pending)
-	{
-		of_emit_prepare_framebuffer_for_cpu();
-		pq_gpu_zwrite_pending = 0;
-	}
-
-	lcolormap = host_colormap;
-	lskinwidth = r_affinetridesc.skinwidth;
-
-// span stepping state lives in locals and is written back on exit; the four
-// step constants do not change while a span list is walked
-	lerrorterm = errorterm;
-	laspancount = d_aspancount;
-	lerrup = erroradjustup;
-	lerrdown = erroradjustdown;
-	lextrastep = d_countextrastep;
-	lbasestep = ubasestep;
-
-	do
-	{
-		int		mask;
-
-		lcount = laspancount - pspanpackage->count;
-
-	// branchless step: mask is -1 when the error term came out non-negative.
-	// The test splits near 50/50 on the slopes alias models produce, so a
-	// branch here mispredicts most of the time.
-		lerrorterm += lerrup;
-		mask = ~(lerrorterm >> 31);
-		laspancount += (lextrastep & mask) | (lbasestep & ~mask);
-		lerrorterm -= lerrdown & mask;
-
-		if (lcount > 0)
-		{
-		// pdest points into the uncached FB alias, so these stores are
-		// visible to the GPU/scanout without cache maintenance
-			byte *lpdest = (byte *)pspanpackage->pdest;
-			byte *lptex  = pspanpackage->ptex;
-			short *lpz   = pspanpackage->pz;
-			int lsfrac   = pspanpackage->sfrac;
-			int ltfrac   = pspanpackage->tfrac;
-			int llight   = pspanpackage->light;
-			int lzi      = pspanpackage->zi;
-
-			if (lcount < DPS_PAIRSPAN)
-			{
-				do
-				{
-					DPS_PIXEL
-				} while (--lcount);
-			}
-			else
-			{
-				do
-				{
-					if (lcount >= 2 && !((uintptr_t)lpz & 2))
-					{
-					// both shorts of this z word are in the span; lpz[0] is
-					// the low half (little-endian)
-						unsigned	zold, znew;
-
-						zold = znew = *(dpsword_t *)lpz;
-
-						if ((lzi >> 16) >= (short)zold)
-						{
-							znew = (znew & 0xFFFF0000) | ((lzi >> 16) & 0xFFFF);
-							lpdest[0] = lcolormap[*lptex + (llight & 0xFF00)];
-						}
-						DPS_STEP
-
-						if ((lzi >> 16) >= (short)(zold >> 16))
-						{
-							znew = (znew & 0xFFFF) | ((unsigned)(lzi >> 16) << 16);
-							lpdest[1] = lcolormap[*lptex + (llight & 0xFF00)];
-						}
-						DPS_STEP
-
-						if (znew != zold)
-							*(dpsword_t *)lpz = znew;
-						lpdest += 2;
-						lpz += 2;
-						lcount -= 2;
-					}
-					else
-					{
-						DPS_PIXEL
-						lcount--;
-					}
-				} while (lcount > 0);
-			}
-		}
-
-		pspanpackage++;
-	} while (pspanpackage->count != -999999);
-
-	errorterm = lerrorterm;
-	d_aspancount = laspancount;
+	if (key < *cell || z < 0)
+		return 0;
+	*cell = key;
+	zspantable[v][u] = z + 1;
+	return 1;
 }
-
-#undef DPS_PIXEL
-#undef DPS_STEP
-
-/*
-================
-D_PolysetDrawSpans8_NoZ
-
-Viewmodel variant: skips all Z-buffer reads and writes.
-The viewmodel renders last with ziscale*3, so it always passes the Z-test.
-================
-*/
-PQ_HOT void D_PolysetDrawSpans8_NoZ (spanpackage_t *pspanpackage)
-{
-	int		lcount;
-	int		lerrorterm, laspancount;
-	int		lerrup, lerrdown, lextrastep, lbasestep;
-#if D_USE_GPU_ALIAS || D_USE_GPU_ALIAS_NOZ
-	static of_emit_span_t	sp;		// fields not assigned below stay zero
-#endif
-
-// span stepping state lives in locals and is written back on exit; the four
-// step constants do not change while a span list is walked
-	lerrorterm = errorterm;
-	laspancount = d_aspancount;
-	lerrup = erroradjustup;
-	lerrdown = erroradjustdown;
-	lextrastep = d_countextrastep;
-	lbasestep = ubasestep;
-
-#if D_USE_GPU_ALIAS || D_USE_GPU_ALIAS_NOZ
-	sp.sstep     = r_sstepx;
-	sp.tstep     = r_tstepx;
-	sp.flags     = OF_EMIT_COLORMAP;
-	sp.fb_stride = 1;
-	sp.tex_width = (uint16_t)r_affinetridesc.skinwidth;
-#endif
-
-	do
-	{
-		int		mask;
-
-		lcount = laspancount - pspanpackage->count;
-
-	// branchless step: mask is -1 when the error term came out non-negative.
-	// The test splits near 50/50 on the slopes alias models produce, so a
-	// branch here mispredicts most of the time.
-		lerrorterm += lerrup;
-		mask = ~(lerrorterm >> 31);
-		laspancount += (lextrastep & mask) | (lbasestep & ~mask);
-		lerrorterm -= lerrdown & mask;
-
-		if (lcount > 0)
-		{
-#if D_USE_GPU_ALIAS || D_USE_GPU_ALIAS_NOZ
-			sp.fb_addr  = (uint32_t)(uintptr_t)pspanpackage->pdest;
-			sp.tex_addr = (uint32_t)(uintptr_t)pspanpackage->ptex;
-			sp.s        = pspanpackage->sfrac & 0xFFFF;
-			sp.t        = pspanpackage->tfrac & 0xFFFF;
-			sp.count    = (uint16_t)lcount;
-			sp.light    = (uint8_t)((pspanpackage->light >> 8) & 0x3F);
-			of_emit_span(&sp);
-#else
-			byte *lpdest = (byte *)pspanpackage->pdest;
-			byte *lptex  = pspanpackage->ptex;
-			int lsfrac   = pspanpackage->sfrac;
-			int ltfrac   = pspanpackage->tfrac;
-			int llight   = pspanpackage->light;
-
-			do
-			{
-				*lpdest++ = host_colormap[*lptex + (llight & 0xFF00)];
-				llight += r_lstepx;
-				lptex += a_ststepxwhole;
-				lsfrac += a_sstepxfrac;
-				lptex += lsfrac >> 16;
-				lsfrac &= 0xFFFF;
-				ltfrac += a_tstepxfrac;
-				if (ltfrac & 0x10000)
-				{
-					lptex += r_affinetridesc.skinwidth;
-					ltfrac &= 0xFFFF;
-				}
-			} while (--lcount);
-#endif
-		}
-
-		pspanpackage++;
-	} while (pspanpackage->count != -999999);
-
-	errorterm = lerrorterm;
-	d_aspancount = laspancount;
-}
-#endif	// !id386
-
-
-/*
-================
-D_PolysetFillSpans8
-================
-*/
-void D_PolysetFillSpans8 (spanpackage_t *pspanpackage)
-{
-	int				color;
-
-// FIXME: do z buffering
-
-	color = d_aflatcolor++;
-
-	while (1)
-	{
-		int		lcount;
-
-		lcount = pspanpackage->count;
-
-		if (lcount == -1)
-			return;
-
-		if (lcount)
-		{
-			of_emit_clear_rect_addr((uint32_t)(uintptr_t)pspanpackage->pdest,
-				screenwidth, lcount, 1, (unsigned char)color);
-		}
-
-		pspanpackage++;
-	}
-}
-
-/*
-================
-D_RasterizeAliasPolySmooth
-================
-*/
-PQ_HOT void D_RasterizeAliasPolySmooth (void)
-{
-	int				initialleftheight, initialrightheight;
-	int				*plefttop, *prighttop, *pleftbottom, *prightbottom;
-	int				working_lstepx, originalcount;
-
-
-	plefttop = pedgetable->pleftedgevert0;
-	prighttop = pedgetable->prightedgevert0;
-
-	pleftbottom = pedgetable->pleftedgevert1;
-	prightbottom = pedgetable->prightedgevert1;
-
-	initialleftheight = pleftbottom[1] - plefttop[1];
-	initialrightheight = prightbottom[1] - prighttop[1];
-
-//
-// set the s, t, and light gradients, which are consistent across the triangle
-// because being a triangle, things are affine
-//
-	D_PolysetCalcGradients (r_affinetridesc.skinwidth);
-
-//
-// rasterize the polygon
-//
-
-//
-// scan out the top (and possibly only) part of the left edge
-//
-	d_pedgespanpackage = a_spans;
-
-	ystart = plefttop[1];
-	d_aspancount = plefttop[0] - prighttop[0];
-
-	d_ptex = (byte *)r_affinetridesc.pskin + (plefttop[2] >> 16) +
-			(plefttop[3] >> 16) * r_affinetridesc.skinwidth;
-#if	id386
-	d_sfrac = (plefttop[2] & 0xFFFF) << 16;
-	d_tfrac = (plefttop[3] & 0xFFFF) << 16;
-#else
-	d_sfrac = plefttop[2] & 0xFFFF;
-	d_tfrac = plefttop[3] & 0xFFFF;
-#endif
-	d_light = plefttop[4];
-	d_zi = plefttop[5];
-
-	d_pdest = (byte *)d_viewbuffer +
-			ystart * screenwidth + plefttop[0];
-	d_pz = d_pzbuffer + ystart * d_zwidth + plefttop[0];
-
-	if (initialleftheight == 1)
-	{
-		d_pedgespanpackage->pdest = d_pdest;
-		d_pedgespanpackage->pz = d_pz;
-		d_pedgespanpackage->count = d_aspancount;
-		d_pedgespanpackage->ptex = d_ptex;
-
-		d_pedgespanpackage->sfrac = d_sfrac;
-		d_pedgespanpackage->tfrac = d_tfrac;
-
-	// FIXME: need to clamp l, s, t, at both ends?
-		d_pedgespanpackage->light = d_light;
-		d_pedgespanpackage->zi = d_zi;
-
-		d_pedgespanpackage++;
-	}
-	else
-	{
-		D_PolysetSetUpForLineScan(plefttop[0], plefttop[1],
-							  pleftbottom[0], pleftbottom[1]);
-
-	#if	id386
-		d_pzbasestep = (d_zwidth + ubasestep) << 1;
-		d_pzextrastep = d_pzbasestep + 2;
-	#else
-		d_pzbasestep = d_zwidth + ubasestep;
-		d_pzextrastep = d_pzbasestep + 1;
-	#endif
-
-		d_pdestbasestep = screenwidth + ubasestep;
-		d_pdestextrastep = d_pdestbasestep + 1;
-
-	// TODO: can reuse partial expressions here
-
-	// for negative steps in x along left edge, bias toward overflow rather than
-	// underflow (sort of turning the floor () we did in the gradient calcs into
-	// ceil (), but plus a little bit)
-		if (ubasestep < 0)
-			working_lstepx = r_lstepx - 1;
-		else
-			working_lstepx = r_lstepx;
-
-		d_countextrastep = ubasestep + 1;
-		d_ptexbasestep = ((r_sstepy + r_sstepx * ubasestep) >> 16) +
-				((r_tstepy + r_tstepx * ubasestep) >> 16) *
-				r_affinetridesc.skinwidth;
-	#if	id386
-		d_sfracbasestep = (r_sstepy + r_sstepx * ubasestep) << 16;
-		d_tfracbasestep = (r_tstepy + r_tstepx * ubasestep) << 16;
-	#else
-		d_sfracbasestep = (r_sstepy + r_sstepx * ubasestep) & 0xFFFF;
-		d_tfracbasestep = (r_tstepy + r_tstepx * ubasestep) & 0xFFFF;
-	#endif
-		d_lightbasestep = r_lstepy + working_lstepx * ubasestep;
-		d_zibasestep = r_zistepy + r_zistepx * ubasestep;
-
-		d_ptexextrastep = ((r_sstepy + r_sstepx * d_countextrastep) >> 16) +
-				((r_tstepy + r_tstepx * d_countextrastep) >> 16) *
-				r_affinetridesc.skinwidth;
-	#if	id386
-		d_sfracextrastep = (r_sstepy + r_sstepx*d_countextrastep) << 16;
-		d_tfracextrastep = (r_tstepy + r_tstepx*d_countextrastep) << 16;
-	#else
-		d_sfracextrastep = (r_sstepy + r_sstepx*d_countextrastep) & 0xFFFF;
-		d_tfracextrastep = (r_tstepy + r_tstepx*d_countextrastep) & 0xFFFF;
-	#endif
-		d_lightextrastep = d_lightbasestep + working_lstepx;
-		d_ziextrastep = d_zibasestep + r_zistepx;
-
-		D_PolysetScanLeftEdge (initialleftheight);
-	}
-
-//
-// scan out the bottom part of the left edge, if it exists
-//
-	if (pedgetable->numleftedges == 2)
-	{
-		int		height;
-
-		plefttop = pleftbottom;
-		pleftbottom = pedgetable->pleftedgevert2;
-
-		height = pleftbottom[1] - plefttop[1];
-
-// TODO: make this a function; modularize this function in general
-
-		ystart = plefttop[1];
-		d_aspancount = plefttop[0] - prighttop[0];
-		d_ptex = (byte *)r_affinetridesc.pskin + (plefttop[2] >> 16) +
-				(plefttop[3] >> 16) * r_affinetridesc.skinwidth;
-		d_sfrac = 0;
-		d_tfrac = 0;
-		d_light = plefttop[4];
-		d_zi = plefttop[5];
-
-		d_pdest = (byte *)d_viewbuffer + ystart * screenwidth + plefttop[0];
-		d_pz = d_pzbuffer + ystart * d_zwidth + plefttop[0];
-
-		if (height == 1)
-		{
-			d_pedgespanpackage->pdest = d_pdest;
-			d_pedgespanpackage->pz = d_pz;
-			d_pedgespanpackage->count = d_aspancount;
-			d_pedgespanpackage->ptex = d_ptex;
-
-			d_pedgespanpackage->sfrac = d_sfrac;
-			d_pedgespanpackage->tfrac = d_tfrac;
-
-		// FIXME: need to clamp l, s, t, at both ends?
-			d_pedgespanpackage->light = d_light;
-			d_pedgespanpackage->zi = d_zi;
-
-			d_pedgespanpackage++;
-		}
-		else
-		{
-			D_PolysetSetUpForLineScan(plefttop[0], plefttop[1],
-								  pleftbottom[0], pleftbottom[1]);
-
-			d_pdestbasestep = screenwidth + ubasestep;
-			d_pdestextrastep = d_pdestbasestep + 1;
-
-	#if	id386
-			d_pzbasestep = (d_zwidth + ubasestep) << 1;
-			d_pzextrastep = d_pzbasestep + 2;
-	#else
-			d_pzbasestep = d_zwidth + ubasestep;
-			d_pzextrastep = d_pzbasestep + 1;
-	#endif
-
-			if (ubasestep < 0)
-				working_lstepx = r_lstepx - 1;
-			else
-				working_lstepx = r_lstepx;
-
-			d_countextrastep = ubasestep + 1;
-			d_ptexbasestep = ((r_sstepy + r_sstepx * ubasestep) >> 16) +
-					((r_tstepy + r_tstepx * ubasestep) >> 16) *
-					r_affinetridesc.skinwidth;
-	#if	id386
-			d_sfracbasestep = (r_sstepy + r_sstepx * ubasestep) << 16;
-			d_tfracbasestep = (r_tstepy + r_tstepx * ubasestep) << 16;
-	#else
-			d_sfracbasestep = (r_sstepy + r_sstepx * ubasestep) & 0xFFFF;
-			d_tfracbasestep = (r_tstepy + r_tstepx * ubasestep) & 0xFFFF;
-	#endif
-			d_lightbasestep = r_lstepy + working_lstepx * ubasestep;
-			d_zibasestep = r_zistepy + r_zistepx * ubasestep;
-
-			d_ptexextrastep = ((r_sstepy + r_sstepx * d_countextrastep) >> 16) +
-					((r_tstepy + r_tstepx * d_countextrastep) >> 16) *
-					r_affinetridesc.skinwidth;
-	#if	id386
-			d_sfracextrastep = ((r_sstepy+r_sstepx*d_countextrastep) & 0xFFFF)<<16;
-			d_tfracextrastep = ((r_tstepy+r_tstepx*d_countextrastep) & 0xFFFF)<<16;
-	#else
-			d_sfracextrastep = (r_sstepy+r_sstepx*d_countextrastep) & 0xFFFF;
-			d_tfracextrastep = (r_tstepy+r_tstepx*d_countextrastep) & 0xFFFF;
-	#endif
-			d_lightextrastep = d_lightbasestep + working_lstepx;
-			d_ziextrastep = d_zibasestep + r_zistepx;
-
-			D_PolysetScanLeftEdge (height);
-		}
-	}
-
-// scan out the top (and possibly only) part of the right edge, updating the
-// count field
-	d_pedgespanpackage = a_spans;
-
-	D_PolysetSetUpForLineScan(prighttop[0], prighttop[1],
-						  prightbottom[0], prightbottom[1]);
-	d_aspancount = 0;
-	d_countextrastep = ubasestep + 1;
-	originalcount = a_spans[initialrightheight].count;
-	a_spans[initialrightheight].count = -999999; // mark end of the spanpackages
-	if (pq_noz_mode)
-		D_PolysetDrawSpans8_NoZ (a_spans);
-	else
-		D_PolysetDrawSpans8 (a_spans);
-
-// scan out the bottom part of the right edge, if it exists
-	if (pedgetable->numrightedges == 2)
-	{
-		int				height;
-		spanpackage_t	*pstart;
-
-		pstart = a_spans + initialrightheight;
-		pstart->count = originalcount;
-
-		d_aspancount = prightbottom[0] - prighttop[0];
-
-		prighttop = prightbottom;
-		prightbottom = pedgetable->prightedgevert2;
-
-		height = prightbottom[1] - prighttop[1];
-
-		D_PolysetSetUpForLineScan(prighttop[0], prighttop[1],
-							  prightbottom[0], prightbottom[1]);
-
-		d_countextrastep = ubasestep + 1;
-		a_spans[initialrightheight + height].count = -999999;
-											// mark end of the spanpackages
-		if (pq_noz_mode)
-			D_PolysetDrawSpans8_NoZ (pstart);
-		else
-			D_PolysetDrawSpans8 (pstart);
-	}
-}
-
-
-
-
-/*
-================
-D_PolysetSetEdgeTable
-================
-*/
-PQ_HOT void D_PolysetSetEdgeTable (void)
-{
-	int			edgetableindex;
-
-	edgetableindex = 0;	// assume the vertices are already in
-						//  top to bottom order
-
-//
-// determine which edges are right & left, and the order in which
-// to rasterize them
-//
-	if (r_p0[1] >= r_p1[1])
-	{
-		if (r_p0[1] == r_p1[1])
-		{
-			if (r_p0[1] < r_p2[1])
-				pedgetable = &edgetables[2];
-			else
-				pedgetable = &edgetables[5];
-
-			return;
-		}
-		else
-		{
-			edgetableindex = 1;
-		}
-	}
-
-	if (r_p0[1] == r_p2[1])
-	{
-		if (edgetableindex)
-			pedgetable = &edgetables[8];
-		else
-			pedgetable = &edgetables[9];
-
-		return;
-	}
-	else if (r_p1[1] == r_p2[1])
-	{
-		if (edgetableindex)
-			pedgetable = &edgetables[10];
-		else
-			pedgetable = &edgetables[11];
-
-		return;
-	}
-
-	if (r_p0[1] > r_p2[1])
-		edgetableindex += 2;
-
-	if (r_p1[1] > r_p2[1])
-		edgetableindex += 4;
-
-	pedgetable = &edgetables[edgetableindex];
-}
-
 
 #if 0
 

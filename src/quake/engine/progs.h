@@ -34,20 +34,42 @@ typedef union eval_s
 #define	MAX_ENT_LEAFS	16
 // area sits last in the fixed part so that it shares a 64 byte line with
 // v.absmin/v.absmax: the areanode walks read the link and the box together
+// The world never changes, so what it says about a position is kept with the
+// position: most entities stand still.
+typedef struct
+{
+	vec3_t		pos;
+	int			value;				// 0 = nothing known yet
+} poscache_t;
+
 typedef struct edict_s
 {
-	qboolean	free;
+	entity_state_t	baseline;
+	float		freetime;			// sv.time when the object was freed
 
-	int			num_leafs;
+	poscache_t	watercache;			// contents at v.origin (SV_CheckWaterTransition)
+	poscache_t	viewcache;			// leaf of the eyes, + 1 (PF_checkclient)
+
+	float		leafbox[6];			// the box leafnums belongs to
+	int			leafbox_set;
+	int			num_leafs;			// -1 = not computed yet, SV_EntityLeafs does it
 	short		leafnums[MAX_ENT_LEAFS];
 
-	entity_state_t	baseline;
-
-	float		freetime;			// sv.time when the object was freed
+// From here to v.origin: 64 bytes, one cache line (see SV_AllocEdicts).
+	qboolean	free;
 	link_t		area;				// linked to a division node or leaf
 	entvars_t	v;					// C exported fields from progs
 // other fields from progs come immediately after
 } edict_t;
+
+// The same position, bit for bit?
+static inline int SV_SamePos (const float *a, const float *b)
+{
+	typedef int __attribute__((may_alias)) bits_t;
+	const bits_t	*x = (const bits_t *)a, *y = (const bits_t *)b;
+
+	return x[0] == y[0] && x[1] == y[1] && x[2] == y[2];
+}
 #define	EDICT_FROM_AREA(l) STRUCT_FROM_LINK(l,edict_t,area)
 
 //============================================================================

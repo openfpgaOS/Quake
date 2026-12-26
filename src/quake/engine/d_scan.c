@@ -97,6 +97,7 @@ extern cvar_t	pq_gpu_spanblit;
 
 int		pq_combined_z_active;  /* tells d_edge.c to skip D_DrawZSpans when 1 */
 int		pq_gpu_zwrite_pending; /* GPU wrote d_pzbuffer; CPU z readers need a retire barrier */
+extern unsigned of_emit_retire_epoch;	/* vid_of.c: GPU drain counter */
 
 /* Span lists never exceed the span pool, so one record per pool entry. */
 static of_emit_param_span_record_t pq_param_span_records[MAXSPANS]
@@ -115,6 +116,14 @@ static int d_q29_zwrite;
  * draw.c) reuse an address only after a drain and texture cache flush; every
  * such flush bumps d_scratch_epoch and resets all pools. */
 unsigned	d_scratch_epoch;
+
+/* Warp render target.  The GPU rasterizes the world into it and D_WarpScreen
+ * reads it back, so it is a fixed aligned buffer instead of a stack array:
+ * every rasterizer writes it through the uncached alias in r_warpbuffer, the
+ * same way it writes the real framebuffer, and the read pass below takes the
+ * cached alias after invalidating it.  Mixing GPU writes with CPU cached
+ * writes in one line is what made warped frames depend on the D-cache. */
+byte d_warpbuffer[WARP_WIDTH * WARP_HEIGHT] __attribute__((aligned(64)));
 
 #define D_TURB_SCRATCH_BYTES (128 * MAXWIDTH)
 
@@ -145,24 +154,42 @@ static byte *D_AllocTurbScratch (int nbytes)
 	return d_turb_scratch + d_turb_scratch_next - need;
 }
 
-static void D_EmitTurbScratchSpan (uint32_t fb_addr, byte *scratch, int count)
+/* count pixels from pixel first on, of a row of width pixels */
+static void D_EmitTurbScratchSpan (uint32_t fb_addr, byte *scratch, int width,
+	int first, int count)
 {
 	/* The warped water row was just built (and cache-cleaned by the caller).
 	 * Hand the GPU its address through the texture manager; turbulent draws in
 	 * the dynamic fetch domain, set by the caller. */
 	of_emit_span_t sp = {
-		.fb_addr   = fb_addr,
+		.fb_addr   = fb_addr + (uint32_t)first,
 		.tex_addr  = of_emit_tex_source_addr(scratch),
-		.s         = 0,
+		.s         = first << 16,
 		.t         = 0,
 		.sstep     = 0x10000,
 		.tstep     = 0,
 		.count     = (uint16_t)count,
 		.flags     = 0,
 		.fb_stride = 1,
-		.tex_width = (uint16_t)count,
+		.tex_width = (uint16_t)width,
 	};
 	of_emit_span(&sp);
+}
+
+/* The parts of a finished water row that no model covers; 1/z as in
+ * D_DrawZSpans. */
+static __attribute__((noinline)) void D_EmitTurbAroundModels (espan_t *pspan,
+	uint32_t fb_addr, byte *scratch)
+{
+	float	du = (float)pspan->u, dv = (float)pspan->v;
+	float	zi = d_ziorigin + dv*d_zistepv + du*d_zistepu;
+	int		izi = (int)(zi * 0x8000 * 0x10000);
+	int		izistep = (int)(d_zistepu * 0x8000 * 0x10000);
+	int		pos = 0, start, n;
+
+	while ((n = D_ModelsNextRun (pspan->u, pspan->v, pspan->count, &pos,
+			izi, izistep, &start)) != 0)
+		D_EmitTurbScratchSpan (fb_addr, scratch, pspan->count, start, n);
 }
 
 void D_DrawTurbulent8Span (void);
@@ -362,6 +389,10 @@ void D_WarpScreen (void)
 	float	wratio, hratio;
 
 	of_emit_prepare_framebuffer_for_cpu();
+	/* The GPU wrote these rows straight to SDRAM; drop the cached copies the
+	 * previous frame's read pass left behind.  No dirty line can be lost:
+	 * everything writes the warp buffer through the uncached alias. */
+	of_cache_inval_range(d_warpbuffer, sizeof(d_warpbuffer));
 
 	w = r_refdef.vrect.width;
 	h = r_refdef.vrect.height;
@@ -371,7 +402,7 @@ void D_WarpScreen (void)
 
 	for (v=0 ; v<scr_vrect.height+AMP2*2 ; v++)
 	{
-		rowptr[v] = d_viewbuffer + (r_refdef.vrect.y * screenwidth) +
+		rowptr[v] = d_warpbuffer + (r_refdef.vrect.y * screenwidth) +
 				 (screenwidth * (int)((float)v * hratio * h / (h + AMP2 * 2)));
 	}
 
@@ -400,7 +431,7 @@ void D_WarpScreen (void)
 		}
 
 		of_emit_cache_clean(scratch, (uint32_t)scr_vrect.width);
-		D_EmitTurbScratchSpan(fb_addr, scratch, scr_vrect.width);
+		D_EmitTurbScratchSpan(fb_addr, scratch, scr_vrect.width, 0, scr_vrect.width);
 	}
 }
 
@@ -548,7 +579,10 @@ void Turbulent8 (espan_t *pspan)
 		} while (count > 0);
 
 		of_emit_cache_clean(scratch, (uint32_t)span_width);
-		D_EmitTurbScratchSpan(fb_addr, scratch, span_width);
+		if (d_mf_on && D_ModelsCross (pspan->u, pspan->v, span_width))
+			D_EmitTurbAroundModels (pspan, fb_addr, scratch);
+		else
+			D_EmitTurbScratchSpan(fb_addr, scratch, span_width, 0, span_width);
 
 NextSpan:
 	} while ((pspan = pspan->pnext) != NULL);
@@ -1016,6 +1050,197 @@ PQ_HOT void R_DrawSurfaceTris (msurface_t *fa, int miplevel)
 #endif
 
 /*
+=============================================================================
+
+MODELS BEFORE THE WORLD (see d_local.h)
+
+=============================================================================
+*/
+int			d_mf_on, d_mf_draw, d_mf_synced, d_mf_corners;
+unsigned	d_mf_base;
+unsigned	d_mf_cells[D_MF_MAXPIXELS] __attribute__((aligned(64)));
+unsigned	d_mf_rows[MAXHEIGHT];
+int			d_mf_box[4];
+
+#define D_MF_BOXES	32
+static struct { short x, y, w, h; }	d_mf_boxes[D_MF_BOXES];
+static int	d_mf_numboxes;
+static int	d_mf_all[4];			/* box around all models of the view */
+static unsigned	d_mf_fence[16] __attribute__((aligned(64)));	/* alone in its cache line */
+
+/* The world comes as Q29 span lists, the GPU can depth test them, and the
+ * buffers have the size the tables expect. */
+int D_ModelsFirstOk (void)
+{
+	return d_q29_ok && d_q29_zwrite &&
+		of_emit_supports (OF_EMIT_CAP_PARAM_SPAN_ZTEST) &&
+		d_zwidth <= D_MF_MAXWIDTH &&
+		d_zwidth * (int)vid.height <= D_MF_MAXPIXELS &&
+		screenwidth == (int)d_zwidth;
+}
+
+static void D_ModelsEmptyBox (int *b)
+{
+	b[0] = b[1] = 0x7fff;
+	b[2] = b[3] = -1;
+}
+
+void D_ModelsBegin (void)
+{
+	int		y;
+
+	for (y = d_mf_all[1] ; y <= d_mf_all[3] ; y++)
+		d_mf_rows[y] = 0;
+	d_mf_base += 0x10000;
+	if (d_mf_base == 0)
+	{
+		memset (d_mf_cells, 0, sizeof(d_mf_cells));
+		d_mf_base = 0x10000;
+	}
+	d_mf_numboxes = 0;
+	d_mf_synced = 0;
+	d_mf_corners = 1;
+	D_ModelsEmptyBox (d_mf_all);
+	D_ModelsEmptyBox (d_mf_box);
+	d_mf_draw = 1;
+}
+
+/* Before the first model pixel: the previous frame has to be done, and tiles
+ * or an earlier view that are still queued as well. */
+void D_ModelsSync (void)
+{
+	if (VID_SyncFrame ())
+		D_SetupFrame ();	/* latch the new draw buffer */
+	of_emit_prepare_framebuffer_for_cpu ();
+	d_mf_synced = 1;
+}
+
+/* One model is drawn: mark the blocks of its box. */
+void D_ModelsCommit (void)
+{
+	int			x0, y0, x1, y1, y, n;
+	unsigned	bits;
+
+	if (d_mf_box[3] < 0)
+		return;
+	x0 = d_mf_box[0] > 0 ? d_mf_box[0] - 1 : 0;
+	y0 = d_mf_box[1] > 0 ? d_mf_box[1] - 1 : 0;
+	x1 = d_mf_box[2] + 1 < (int)d_zwidth ? d_mf_box[2] + 1 : (int)d_zwidth - 1;
+	y1 = d_mf_box[3] + 1 < (int)vid.height ? d_mf_box[3] + 1 : (int)vid.height - 1;
+	D_ModelsEmptyBox (d_mf_box);
+
+	bits = (2u << (x1 >> 4)) - (1u << (x0 >> 4));
+	for (y = y0 ; y <= y1 ; y++)
+		d_mf_rows[y] |= bits;
+
+	if (x0 < d_mf_all[0]) d_mf_all[0] = x0;
+	if (y0 < d_mf_all[1]) d_mf_all[1] = y0;
+	if (x1 > d_mf_all[2]) d_mf_all[2] = x1;
+	if (y1 > d_mf_all[3]) d_mf_all[3] = y1;
+
+	n = d_mf_numboxes;
+	if (n == D_MF_BOXES)
+	{	/* no room: one box around everything */
+		x0 = d_mf_all[0]; y0 = d_mf_all[1];
+		x1 = d_mf_all[2]; y1 = d_mf_all[3];
+		n = 0;
+	}
+	d_mf_boxes[n].x = x0;
+	d_mf_boxes[n].y = y0;
+	d_mf_boxes[n].w = x1 - x0 + 1;
+	d_mf_boxes[n].h = y1 - y0 + 1;
+	d_mf_numboxes = n + 1;
+}
+
+/* All models are drawn.  The GPU reads their depth next: reading back a word
+ * written after them makes sure that every store has reached the memory. */
+void D_ModelsEnd (void)
+{
+	volatile unsigned	*fence = (volatile unsigned *)of_uncached (d_mf_fence);
+
+	d_mf_draw = 0;
+	d_mf_corners = 0;
+	if (!d_mf_numboxes)
+		return;
+	*fence = d_mf_base;
+	(void)*fence;
+}
+
+/* End of the view: the next one expects a depth buffer full of zeros. */
+void D_ModelsClearDepth (void)
+{
+	int		i;
+
+	for (i = 0 ; i < d_mf_numboxes ; i++)
+		of_emit_clear_depth_rect (d_mf_boxes[i].x, d_mf_boxes[i].y,
+			d_mf_boxes[i].w, d_mf_boxes[i].h);
+	d_mf_numboxes = 0;
+	d_mf_on = 0;
+}
+
+/* The next run of pixels in a span that no model covers.  izi and izistep
+ * are the surface's 1/z at the span's first pixel and its step, as in
+ * D_DrawZSpans; 0 for the sky.  Starts at *pos, returns the length (0 = no
+ * more) and the first pixel in *start. */
+int D_ModelsNextRun (int u, int v, int count, int *pos, int izi, int izistep, int *start)
+{
+	const unsigned	*cell = d_mf_cells + v * d_zwidth + u;
+	const unsigned	base = d_mf_base;
+	int				i = *pos;
+
+#define D_MF_COVERED(i)	(cell[i] >= base && \
+		(int)(cell[i] - base) >= (int)(short)((izi + (i) * izistep) >> 16))
+	while (i < count && D_MF_COVERED (i))
+		i++;
+	*start = i;
+	while (i < count && !D_MF_COVERED (i))
+		i++;
+#undef D_MF_COVERED
+	*pos = i;
+	return i - *start;
+}
+
+/* Move the records of spans that cross a model to the end of the list;
+ * returns their number.  left, top, right, bottom: the surface. */
+static __attribute__((noinline)) uint32_t D_ModelsSortRecords (
+	of_emit_param_span_record_t *rec, uint32_t count,
+	int left, int top, int right, int bottom)
+{
+	of_emit_param_span_record_t *end = rec + count, *p = rec;
+	int		i, y0 = 0x7fff, y1 = -1;
+
+/* the rows in which the surface meets the box of a model */
+	for (i = 0 ; i < d_mf_numboxes ; i++)
+	{
+		int		y = d_mf_boxes[i].y, b = y + d_mf_boxes[i].h - 1;
+
+		if (y > bottom || b < top || d_mf_boxes[i].x > right ||
+			d_mf_boxes[i].x + d_mf_boxes[i].w <= left)
+			continue;
+		if (y < y0) y0 = y;
+		if (b > y1) y1 = b;
+	}
+	if (y1 < 0)
+		return 0;
+
+	while (p < end)
+	{
+		int		v = p->v;
+
+		if (v >= y0 && v <= y1 && D_ModelsCross (p->u, v, p->count))
+		{
+			of_emit_param_span_record_t	t = *--end;
+
+			*end = *p;
+			*p = t;
+		}
+		else
+			p++;
+	}
+	return (uint32_t)(rec + count - end);
+}
+
+/*
 =============
 D_Q29BeginFrame
 
@@ -1081,6 +1306,9 @@ PQ_FASTTEXT void D_DrawSpans8 (espan_t *pspan)
 			of_emit_cache_clean(pbase, cachewidth * ((bbextentt >> 16) + 1));
 			surf_cache->gpu_dirty = 0;
 		}
+		/* The spans below sample data[] whenever the GPU gets to them, so
+		 * D_SCAlloc must drain before it hands this block out again. */
+		surf_cache->gpu_epoch = of_emit_retire_epoch;
 	}
 
 #if D_USE_GPU_PERSP
@@ -1123,9 +1351,18 @@ PQ_FASTTEXT void D_DrawSpans8 (espan_t *pspan)
 		total_records = (uint32_t)(rec - pq_param_span_records);
 
 		if (total_records != 0) {
+			uint32_t tested = 0;
 			of_emit_param_span_record_t *p;
 			uint32_t batch_count, left;
 			uint32_t submitted_records = 0;
+
+			if (d_mf_on) {
+				d_q29_params.z_mode = OF_EMIT_PARAM_Z_NONE;
+				if (max_v >= d_mf_all[1] && base_v <= d_mf_all[3] &&
+				    max_u >= d_mf_all[0] && base_u <= d_mf_all[2])
+					tested = D_ModelsSortRecords (pq_param_span_records,
+						total_records, base_u, base_v, max_u, max_v);
+			}
 
 			d_q29_params.fb_base   = (uint32_t)(uintptr_t)
 				(d_viewbuffer + screenwidth * base_v + base_u);
@@ -1271,19 +1508,27 @@ PQ_FASTTEXT void D_DrawSpans8 (espan_t *pspan)
 					*(pq_uv_pair_t *)&p[0].u -= uvbase;
 			}
 			p = pq_param_span_records;
-			left = total_records;
-			do {
-				batch_count = left < OF_EMIT_PARAM_SPAN_MAX_RECORDS ?
-					left : OF_EMIT_PARAM_SPAN_MAX_RECORDS;
-				submitted_records += of_emit_param_span_list(
-					&d_q29_params, p, batch_count);
-				p += batch_count;
-				left -= batch_count;
-			} while (left != 0);
+			left = total_records - tested;
+			for (;;) {
+				while (left != 0) {
+					batch_count = left < OF_EMIT_PARAM_SPAN_MAX_RECORDS ?
+						left : OF_EMIT_PARAM_SPAN_MAX_RECORDS;
+					submitted_records += of_emit_param_span_list(
+						&d_q29_params, p, batch_count);
+					p += batch_count;
+					left -= batch_count;
+				}
+				if (tested == 0)
+					break;
+				/* the spans that cross a model, same planes */
+				d_q29_params.z_mode = OF_EMIT_PARAM_Z_TEST_ZI;
+				left = tested;
+				tested = 0;
+			}
 
 			pq_combined_z_active = d_q29_zwrite &&
 				submitted_records == total_records;
-			if (pq_combined_z_active)
+			if (pq_combined_z_active && !d_mf_on)
 				pq_gpu_zwrite_pending = 1;
 			return;
 		}

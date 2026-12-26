@@ -103,6 +103,26 @@ void SCR_CenterPrint (char *str)
 	}
 }
 
+/*
+==================
+SCR_TileClear
+
+Tiles behind text of the last frame, before the view is drawn.  If the view
+covers them they are not needed, and drawing them would make the CPU wait for
+the previous frame here.
+==================
+*/
+static void SCR_TileClear (int x, int y, int w, int h)
+{
+	extern int	V_CoversView (void);
+
+	if (V_CoversView () &&
+		x >= scr_vrect.x && x + w <= scr_vrect.x + scr_vrect.width &&
+		y >= scr_vrect.y && y + h <= scr_vrect.y + scr_vrect.height)
+		return;
+	Draw_TileClear (x, y, w, h);
+}
+
 void SCR_EraseCenterString (void)
 {
 	int		y;
@@ -119,7 +139,7 @@ void SCR_EraseCenterString (void)
 		y = 48;
 
 	scr_copytop = 1;
-	Draw_TileClear (0, y,vid.width, 8*scr_erase_lines);
+	SCR_TileClear (0, y,vid.width, 8*scr_erase_lines);
 }
 
 void SCR_DrawCenterString (void)
@@ -487,7 +507,7 @@ void SCR_SetUpToDrawConsole (void)
 	else if (clearnotify++ < vid.numpages)
 	{
 		scr_copytop = 1;
-		Draw_TileClear (0,0,vid.width, con_notifylines);
+		SCR_TileClear (0,0,vid.width, con_notifylines);
 	}
 	else
 		con_notifylines = 0;
@@ -912,6 +932,7 @@ void SCR_UpdateScreen (void)
 
 	if (SCR_PROF) scr_prof_t0 = Sys_FloatTime();
 	V_RenderView ();
+	VID_SyncFrame ();	/* no view was drawn (console, intermission) */
 	if (SCR_PROF) { scr_t_world = Sys_FloatTime() - scr_prof_t0;
 	                scr_prof_t0 = Sys_FloatTime(); }   /* start 2D phase */
 

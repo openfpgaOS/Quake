@@ -683,6 +683,26 @@ void R_AliasPrepareUnclippedPoints (void)
 
 	R_AliasTransformAndProjectFinalVerts (fv, pstverts);
 
+	if (d_mf_draw)
+	{	/* all pixels lie inside the box of the vertices */
+		int		x0 = 0x7fff, y0 = 0x7fff, x1 = -1, y1 = -1, i;
+
+		for (i=0 ; i<r_anumverts ; i++)
+		{
+			int		x = fv[i].v[0], y = fv[i].v[1];
+
+			if (x < x0) x0 = x;
+			if (x > x1) x1 = x;
+			if (y < y0) y0 = y;
+			if (y > y1) y1 = y;
+		}
+		d_mf_box[0] = x0;
+		d_mf_box[1] = y0;
+		d_mf_box[2] = x1;
+		d_mf_box[3] = y1;
+		d_mf_corners = 0;
+	}
+
 	if (r_affinetridesc.drawtype)
 		D_PolysetDrawFinalVerts (fv, r_anumverts);
 
@@ -692,6 +712,7 @@ void R_AliasPrepareUnclippedPoints (void)
 	r_affinetridesc.numtriangles = pmdl->numtris;
 
 	D_PolysetDraw ();
+	d_mf_corners = d_mf_draw;
 }
 
 /*

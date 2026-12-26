@@ -885,8 +885,13 @@ void PF_checkclient (void)
 // if current entity can't possibly see the check entity, return 0
 	self = PROG_TO_EDICT(pr_global_struct->self);
 	VectorAdd (self->v.origin, self->v.view_ofs, view);
-	leaf = Mod_PointInLeaf (view, sv.worldmodel);
-	l = (leaf - sv.worldmodel->leafs) - 1;
+	if (!self->viewcache.value || !SV_SamePos (view, self->viewcache.pos))
+	{
+		leaf = Mod_PointInLeaf (view, sv.worldmodel);
+		VectorCopy (view, self->viewcache.pos);
+		self->viewcache.value = (leaf - sv.worldmodel->leafs) + 1;
+	}
+	l = self->viewcache.value - 2;
 	if ( (l<0) || !(checkpvs[l>>3] & (1<<(l&7)) ) )
 	{
 c_notvis++;

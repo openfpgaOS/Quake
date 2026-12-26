@@ -1024,9 +1024,17 @@ the entity origin, so any view position inside that will be valid
 */
 extern vrect_t	scr_vrect;
 
+static int pq_render_warmup = 0;
+
+/* Will V_RenderView draw all of scr_vrect now? */
+int V_CoversView (void)
+{
+	return !con_forcedup && !lcd_x.value &&
+		!(cls.signon == SIGNONS && pq_render_warmup < 4);
+}
+
 void V_RenderView (void)
 {
-	static int pq_render_warmup = 0;
 	if (con_forcedup)
 		return;
 

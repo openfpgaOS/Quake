@@ -167,6 +167,11 @@ static of_emit_perf_t vid_perf;
 static uint32_t vid_perf_epoch;         /* tex flush epoch at the last take */
 static int      vid_perf_timing;
 uint32_t of_emit_tex_flush_epoch;
+/* Bumped every time every queued command has retired: of_emit_finish and the
+ * frame's flip fence.  A caller that is about to rewrite memory the GPU
+ * samples records this when it hands the address to the GPU; while the value
+ * still matches, a queued command can still read that memory. */
+uint32_t of_emit_retire_epoch = 1;
 
 static inline uint32_t vid_perf_now(void)
 {
@@ -1004,6 +1009,7 @@ void of_emit_finish(void)
         of_gpu_finish();
     }
     of_emit_cpu_sync_needed = 0;
+    of_emit_retire_epoch++;
 }
 
 void of_emit_prepare_framebuffer_for_cpu(void)
@@ -1418,6 +1424,18 @@ void of_emit_clear(uint32_t flags, uint16_t color, uint16_t depth)
     }
 }
 
+/* Clear a part of the depth buffer to 0. */
+void of_emit_clear_depth_rect(int x, int y, int w, int h)
+{
+    flush_span_batch();
+    of_emit_cpu_sync_needed = 1;
+    of_gpu_clear_rect_strided((uint32_t)(uintptr_t)
+                                  (d_pzbuffer + y * (int)d_zwidth + x),
+                              (uint16_t)(w * (int)sizeof(short)),
+                              (uint16_t)h,
+                              (uint16_t)(d_zwidth * sizeof(short)), 0);
+}
+
 void of_emit_depth_test(of_emit_depth_func_t func)
 {
     (void)func;  /* no generic depth test command */
@@ -1446,6 +1464,98 @@ void of_emit_span(const of_emit_span_t *sp)
 
     if (__builtin_expect(++span_pending >= PQ_GPU_SPAN_BATCH_MAX, 0) || safe)
         flush_span_batch();
+}
+
+/* The weapon in the player's hand: about 480 rows per picture.  The commands
+ * are the ones of_emit_span() makes for each row with OF_EMIT_COLORMAP, stride
+ * 1 and no texture masks.  Rows of one polygon never overlap, so a row is only
+ * compared with the open lanes of earlier polygons. */
+__attribute__((hot))
+int VID_EmitPolygonRows (const aliasrow_t *p, int n, int sstep, int tstep, int texwidth)
+{
+    int       lane = span_affine_lanes, pending = span_pending;
+    int       older = -1;           /* lanes of earlier polygons, -1 = no row yet */
+    uint32_t  hi = span_affine_hi;
+
+    if (PQ_GPU_VALIDATE_DEST || span_safe_mode || span_affine_wide ||
+        !of_emit_supports(OF_EMIT_CAP_SPAN))
+        return 0;
+
+    for (; n; n--, p++) {
+        int       count = p->count;
+        uint32_t  fb, end, *rec;
+
+        fb = (uint32_t)(uintptr_t)p->pdest;
+        end = fb + (uint32_t)count;
+        if (__builtin_expect(older != 0, 0)) {
+            if (older < 0) {
+                of_emit_cpu_sync_needed = 1;
+                if (span_persp.lanes > 0)
+                    gpu_flush_persp_group(&span_persp);
+                if (lane > 0 &&
+                    (span_affine_flags != OF_EMIT_COLORMAP ||
+                     span_affine_tex_width != (uint16_t)texwidth ||
+                     span_affine_tex_w_mask != 0 || span_affine_tex_h_mask != 0 ||
+                     span_affine_fb_step != 1)) {
+                    gpu_draw_affine_group();
+                    lane = 0;
+                }
+                older = lane;
+            }
+            if (fb < hi) {
+                for (int i = 0; i < older; i++) {
+                    if (fb < span_affine_lane[i][SPAN_AFFINE_SLOT_END] &&
+                        span_affine_lane[i][0] < end) {
+                        span_affine_lanes = lane;
+                        gpu_draw_affine_group();
+                        lane = older = 0;
+                        break;
+                    }
+                }
+            }
+        }
+        if (lane == 0) {
+            span_affine_flags = OF_EMIT_COLORMAP;
+            span_affine_tex_width = (uint16_t)texwidth;
+            span_affine_tex_w_mask = 0;
+            span_affine_tex_h_mask = 0;
+            span_affine_fb_step = 1;
+            span_affine_hdr[0] = ((uint32_t)OF_EMIT_COLORMAP & 0xFFu) << 20;
+            span_affine_hdr[1] = (uint16_t)texwidth;
+            span_affine_hdr[2] = 0;
+            span_affine_hdr[3] = 1;
+            hi = 0;
+        }
+        rec = span_affine_lane[lane];
+        rec[0] = fb;
+        rec[1] = (uint32_t)(uintptr_t)p->ptex;
+        rec[2] = ((uint32_t)(p->light << 8) & 0x3F0000u) |
+                 _gpu_count12((uint32_t)count);
+        rec[3] = (uint32_t)p->sfrac;
+        rec[4] = (uint32_t)p->tfrac;
+        rec[5] = (uint32_t)sstep;
+        rec[6] = (uint32_t)tstep;
+        rec[SPAN_AFFINE_SLOT_END] = end;
+        if (end > hi)
+            hi = end;
+        if (++lane == (int)OF_GPU_AFFINE_SPAN_GROUP_MAX_LANES) {
+            span_affine_lanes = lane;
+            gpu_draw_affine_group();
+            lane = older = 0;
+        }
+        if (++pending >= PQ_GPU_SPAN_BATCH_MAX) {
+            span_affine_lanes = lane;
+            span_pending = pending;
+            flush_span_batch();
+            pending = 0;
+            lane = older = 0;
+        }
+    }
+
+    span_affine_lanes = lane;
+    span_affine_hi = hi;
+    span_pending = pending;
+    return 1;
 }
 
 _Static_assert(sizeof(of_gpu_param_span_record_t) == 6u,
@@ -2184,11 +2294,14 @@ void VID_Init(unsigned char *palette)
 
 void VID_Shutdown(void) { of_video_set_display_mode(OF_DISPLAY_TERMINAL); }
 
+int VID_SyncFrame(void);
+
 void VID_Update(vrect_t *rects)
 {
     (void)rects;
 
     vid_perf_timing = host_speeds.value >= 2.0f;
+    VID_SyncFrame();
 
     if (of_emit_supports(OF_EMIT_CAP_FLIP)) {
         uint32_t t0 = vid_perf_now(), vsync = 0;
@@ -2261,12 +2374,27 @@ static void vid_wait_flip_fence(uint32_t token)
     }
 }
 
+/* The previous frame's CMD_FLIP still has to retire (see VID_WaitSync). */
+static int vid_sync_due;
+
+/* Start of a new frame.  Nothing waits here: setting up the view and building
+ * the edge lists touch neither the framebuffer nor memory the GPU reads, so
+ * they overlap with the GPU's rest of the previous frame.  VID_SyncFrame()
+ * does the wait before the first surface, 2D draw or clear. */
 void VID_WaitSync(void)
+{
+    if (of_emit_supports(OF_EMIT_CAP_FLIP) && pending_flip_idx >= 0)
+        vid_sync_due = 1;
+}
+
+/* Returns 1 if vid.buffer changed: the caller then latches it again. */
+int VID_SyncFrame(void)
 {
     uint32_t t0;
 
-    if (!of_emit_supports(OF_EMIT_CAP_FLIP) || pending_flip_idx < 0)
-        return;
+    if (!vid_sync_due)
+        return 0;
+    vid_sync_due = 0;
 
     /* Wait only until CMD_FLIP reaches the display side-port.  The returned
      * buffer is the third slot: not current scanout and not queued for the
@@ -2283,6 +2411,7 @@ void VID_WaitSync(void)
     vid_perf.frames++;
 
     of_emit_cpu_sync_needed = 0;
+    of_emit_retire_epoch++;
     of_emit_texture_cache_flush();
     flip_present_pending = 1;
 
@@ -2291,6 +2420,7 @@ void VID_WaitSync(void)
 
     vid_set_buffer_index(draw_idx);
     of_emit_kick();
+    return 1;
 }
 
 #define DIRECT_RECT_MAX_W 24

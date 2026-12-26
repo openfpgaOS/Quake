@@ -1043,6 +1043,7 @@ void PR_LoadProgs (void)
 	pr_globals = (float *)pr_global_struct;
 	
 	pr_edict_size = progs->entityfields * 4 + sizeof (edict_t) - sizeof(entvars_t);
+	pr_edict_size = (pr_edict_size + 63) & ~63;		// whole cache lines
 	
 // byte swap the lumps
 	for (i=0 ; i<progs->numstatements ; i++)

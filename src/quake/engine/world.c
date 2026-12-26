@@ -239,6 +239,107 @@ areanode_t *SV_CreateAreaNode (int depth, vec3_t mins, vec3_t maxs)
 }
 
 /*
+===============================================================================
+
+START NODES
+
+The walk from the root of the level's tree to a place in it is about 30 nodes
+long, and the moves of an entity stay close together: a monster's step, the
+checks of its floor, the next step some units further.  So the deepest node
+that holds a box around the last move is kept, per entity and hull, and moves
+inside the box start there.  The box keeps a distance from every plane above
+the node, so each test above it would come out the same way.
+
+===============================================================================
+*/
+
+#define	HULLSTARTS		256			// power of two
+#define	HULLSTART_GROW	32.0f		// the box around a move
+#define	HULLSTART_LONG	96.0f		// longer moves start at the root
+#define	HULLSTART_GAP	0.125f		// far more than the rounding of a distance
+
+typedef struct
+{
+	hull_t	*hull;
+	edict_t	*ent;
+	int		node;
+	vec3_t	mins, maxs;
+} hullstart_t;
+
+static hullstart_t	sv_hullstarts[HULLSTARTS];
+
+/*
+===============
+SV_HullStart
+
+The node to start at for a move of ent between p1 and p2, both in the space
+of the level's hull
+===============
+*/
+int SV_HullStart (hull_t *hull, edict_t *ent, vec3_t p1, vec3_t p2)
+{
+	hullstart_t	*h;
+	mclipnode_t	*node;
+	mplane_t	*plane;
+	vec3_t		mins, maxs, mid, ext;
+	float		lo, hi, d, r;
+	unsigned	slot;
+	int			i, num;
+
+	slot = (unsigned)((size_t)ent >> 4);
+	slot ^= (slot >> 8) ^ ((unsigned)(hull - sv.worldmodel->hulls) << 6);
+	h = &sv_hullstarts[slot & (HULLSTARTS - 1)];
+	if (h->ent == ent && h->hull == hull
+	&& p1[0] >= h->mins[0] && p1[0] <= h->maxs[0]
+	&& p1[1] >= h->mins[1] && p1[1] <= h->maxs[1]
+	&& p1[2] >= h->mins[2] && p1[2] <= h->maxs[2]
+	&& p2[0] >= h->mins[0] && p2[0] <= h->maxs[0]
+	&& p2[1] >= h->mins[1] && p2[1] <= h->maxs[1]
+	&& p2[2] >= h->mins[2] && p2[2] <= h->maxs[2])
+		return h->node;
+
+	for (i=0 ; i<3 ; i++)
+	{
+		lo = fminf (p1[i], p2[i]);
+		hi = fmaxf (p1[i], p2[i]);
+		if (hi - lo > HULLSTART_LONG)
+			return hull->firstclipnode;
+		mins[i] = lo - HULLSTART_GROW;
+		maxs[i] = hi + HULLSTART_GROW;
+		mid[i] = (mins[i] + maxs[i])*0.5f;
+		ext[i] = (maxs[i] - mins[i])*0.5f;
+	}
+
+	num = hull->firstclipnode;
+	while (num >= 0)
+	{
+		node = hull->clipnodes + num;
+		plane = hull->planes + node->planenum;
+		if (plane->type < 3)
+		{
+			d = mid[plane->type] - plane->dist;
+			r = ext[plane->type];
+		}
+		else
+		{
+			d = DotProduct (plane->normal, mid) - plane->dist;
+			r = fabsf (plane->normal[0])*ext[0] + fabsf (plane->normal[1])*ext[1]
+				+ fabsf (plane->normal[2])*ext[2];
+		}
+		if (fabsf (d) < r + HULLSTART_GAP)
+			break;				// the plane comes near the box
+		num = node->children[d < 0];
+	}
+
+	h->hull = hull;
+	h->ent = ent;
+	h->node = num;
+	VectorCopy (mins, h->mins);
+	VectorCopy (maxs, h->maxs);
+	return num;
+}
+
+/*
 ===============
 SV_ClearWorld
 
@@ -248,6 +349,7 @@ void SV_ClearWorld (void)
 {
 	SV_InitBoxHull ();
 	
+	memset (sv_hullstarts, 0, sizeof(sv_hullstarts));
 	memset (sv_areanodes, 0, sizeof(sv_areanodes));
 	sv_numareanodes = 0;
 	SV_CreateAreaNode (0, sv.worldmodel->mins, sv.worldmodel->maxs);
@@ -363,14 +465,14 @@ void SV_FindTouchedLeafs (edict_t *ent, mnode_t *node)
 		if (splitplane->type < 3)
 		{
 			dist = splitplane->dist;
-			notfront = (ent->v.absmin[splitplane->type] < dist);
-			back = (ent->v.absmax[splitplane->type] <= dist);
+			notfront = (ent->leafbox[splitplane->type] < dist);
+			back = (ent->leafbox[splitplane->type + 3] <= dist);
 		}
 		else
 		{
 		// sides is 1, 2 or 3: BoxOnPlaneSide rounds both corner distances
 		// through the same chain, so for absmin <= absmax it never returns 0
-			sides = BoxOnPlaneSide (ent->v.absmin, ent->v.absmax, splitplane);
+			sides = BoxOnPlaneSide (ent->leafbox, ent->leafbox + 3, splitplane);
 			notfront = (sides != 1);
 			back = (sides == 2);
 		}
@@ -382,6 +484,21 @@ void SV_FindTouchedLeafs (edict_t *ent, mnode_t *node)
 
 		node = node->children[notfront];
 	}
+}
+
+/*
+===============
+SV_EntityLeafs
+
+The leafs ent touched when it was last linked
+===============
+*/
+void SV_EntityLeafs (edict_t *ent)
+{
+	if (ent->num_leafs >= 0)
+		return;
+	ent->num_leafs = 0;
+	SV_FindTouchedLeafs (ent, sv.worldmodel->nodes);
 }
 
 /*
@@ -457,10 +574,20 @@ void SV_LinkEdict (edict_t *ent, qboolean touch_triggers)
 		ent->v.absmax[2] += 1;
 	}
 	
-// link to PVS leafs
-	ent->num_leafs = 0;
-	if (ent->v.modelindex)
-		SV_FindTouchedLeafs (ent, sv.worldmodel->nodes);
+// link to PVS leafs: later, if somebody asks and the box has changed
+	if (!ent->v.modelindex)
+	{
+		ent->num_leafs = 0;
+		ent->leafbox_set = 0;
+	}
+	else if (!ent->leafbox_set || !SV_SamePos (ent->v.absmin, ent->leafbox)
+		|| !SV_SamePos (ent->v.absmax, ent->leafbox + 3))
+	{
+		VectorCopy (ent->v.absmin, ent->leafbox);
+		VectorCopy (ent->v.absmax, (ent->leafbox + 3));
+		ent->leafbox_set = 1;
+		ent->num_leafs = -1;
+	}
 
 	if (ent->v.solid == SOLID_NOT)
 		return;
@@ -591,11 +718,25 @@ LINE TESTING IN HULLS
 
 /*
 ==================
+SV_HullCheck
+
+root is a node that holds the whole move
+==================
+*/
+static qboolean SV_HullCheck (hull_t *hull, int num, float p1f, float p2f, vec3_t p1, vec3_t p2, trace_t *trace, int root);
+
+/*
+==================
 SV_RecursiveHullCheck
 
 ==================
 */
 qboolean SV_RecursiveHullCheck (hull_t *hull, int num, float p1f, float p2f, vec3_t p1, vec3_t p2, trace_t *trace)
+{
+	return SV_HullCheck (hull, num, p1f, p2f, p1, p2, trace, hull->firstclipnode);
+}
+
+static qboolean SV_HullCheck (hull_t *hull, int num, float p1f, float p2f, vec3_t p1, vec3_t p2, trace_t *trace, int root)
 {
 	mclipnode_t	*clipnodes, *node;
 	mplane_t	*planes, *plane;
@@ -684,7 +825,7 @@ qboolean SV_RecursiveHullCheck (hull_t *hull, int num, float p1f, float p2f, vec
 		mid[i] = p1[i] + frac*(p2[i] - p1[i]);
 
 // move up to the node
-	if (!SV_RecursiveHullCheck (hull, node->children[side], p1f, midf, p1, mid, trace) )
+	if (!SV_HullCheck (hull, node->children[side], p1f, midf, p1, mid, trace, root) )
 		return false;
 
 #ifdef PARANOID
@@ -699,7 +840,7 @@ qboolean SV_RecursiveHullCheck (hull_t *hull, int num, float p1f, float p2f, vec
 	if (SV_HullPointContents (hull, node->children[side^1], mid)
 	!= CONTENTS_SOLID)
 // go past the node
-		return SV_RecursiveHullCheck (hull, node->children[side^1], midf, p2f, mid, p2, trace);
+		return SV_HullCheck (hull, node->children[side^1], midf, p2f, mid, p2, trace, root);
 	
 	if (trace->allsolid)
 		return false;		// never got out of the solid area
@@ -718,7 +859,7 @@ qboolean SV_RecursiveHullCheck (hull_t *hull, int num, float p1f, float p2f, vec
 		trace->plane.dist = -plane->dist;
 	}
 
-	while (SV_HullPointContents (hull, hull->firstclipnode, mid)
+	while (SV_HullPointContents (hull, root, mid)
 	== CONTENTS_SOLID)
 	{ // shouldn't really happen, but does occasionally
 		frac -= 0.1;
@@ -746,11 +887,13 @@ qboolean SV_RecursiveHullCheck (hull_t *hull, int num, float p1f, float p2f, vec
 SV_ClipMoveToEntity
 
 Handles selection or creation of a clipping hull, and offseting (and
-eventually rotation) of the end points
+eventually rotation) of the end points.  mover is set for a move against the
+level itself.
 ==================
 */
-trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end)
+static trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, edict_t *mover)
 {
+	int			root;
 	trace_t		trace;
 	vec3_t		offset;
 	vec3_t		start_l, end_l;
@@ -792,7 +935,8 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 #endif
 
 // trace a line through the apropriate clipping hull
-	SV_RecursiveHullCheck (hull, hull->firstclipnode, 0, 1, start_l, end_l, &trace);
+	root = mover ? SV_HullStart (hull, mover, start_l, end_l) : hull->firstclipnode;
+	SV_HullCheck (hull, root, 0, 1, start_l, end_l, &trace, root);
 
 #ifdef QUAKE2
 	// rotate endpos back to world frame of reference
@@ -896,9 +1040,9 @@ void SV_ClipToLinks ( areanode_t *node, moveclip_t *clip )
 		}
 
 		if ((int)touch->v.flags & FL_MONSTER)
-			trace = SV_ClipMoveToEntity (touch, clip->start, clip->mins2, clip->maxs2, clip->end);
+			trace = SV_ClipMoveToEntity (touch, clip->start, clip->mins2, clip->maxs2, clip->end, NULL);
 		else
-			trace = SV_ClipMoveToEntity (touch, clip->start, clip->mins, clip->maxs, clip->end);
+			trace = SV_ClipMoveToEntity (touch, clip->start, clip->mins, clip->maxs, clip->end, NULL);
 		if (trace.allsolid || trace.startsolid ||
 		trace.fraction < clip->trace.fraction)
 		{
@@ -969,7 +1113,7 @@ trace_t SV_Move (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int type, e
 	memset ( &clip, 0, sizeof ( moveclip_t ) );
 
 // clip to world
-	clip.trace = SV_ClipMoveToEntity ( sv.edicts, start, mins, maxs, end );
+	clip.trace = SV_ClipMoveToEntity ( sv.edicts, start, mins, maxs, end, passedict );
 
 	clip.start = start;
 	clip.end = end;

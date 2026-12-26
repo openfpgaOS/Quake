@@ -42,13 +42,30 @@ void D_EndParticles (void)
 D_StartParticles
 ==============
 */
+static int	d_particles_sync;	/* the particle loop has not waited for the GPU yet */
+
 void D_StartParticles (void)
 {
-	if (pq_gpu_zwrite_pending)
-	{
-		of_emit_prepare_framebuffer_for_cpu();
-		pq_gpu_zwrite_pending = 0;
-	}
+	d_particles_sync = 1;
+}
+
+
+/*
+==============
+D_SyncParticles
+
+Called for the first particle that passes the clipping
+==============
+*/
+static void __attribute__((noinline, cold)) D_SyncParticles (void)
+{
+	d_particles_sync = 0;
+	/* Particles z-test and write both buffers from the CPU, so every queued
+	 * command has to retire, not just the ones that write z: the viewmodel's
+	 * color-only spans carry no z and would otherwise paint over the
+	 * particles whenever the GPU is running behind. */
+	of_emit_prepare_framebuffer_for_cpu();
+	pq_gpu_zwrite_pending = 0;
 }
 
 
@@ -90,6 +107,9 @@ PQ_HOT void D_DrawParticle (particle_t *pparticle)
 	{
 		return;
 	}
+
+	if (__builtin_expect(d_particles_sync, 0))
+		D_SyncParticles ();
 
 	pz = d_pzbuffer + (d_zwidth * v) + u;
 // d_viewbuffer is the uncached FB alias — direct stores, no cache work

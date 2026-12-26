@@ -24,7 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 server_t		sv;
 server_static_t	svs;
 
-char	localmodels[MAX_MODELS][5];			// inline model names for precache
+char	localmodels[MAX_MODELS][8];			// inline model names for precache: "*2047" needs 6
 
 //============================================================================
 
@@ -525,15 +525,19 @@ void SV_WriteEntitiesToClient (edict_t	*clent, sizebuf_t *msg)
 		if (ent != clent)	// clent is ALLWAYS sent
 		{
 // ignore ents without visible models
-			if (!ent->v.modelindex || !*PR_GetString(ent->v.model))
+			if (!ent->v.modelindex)
 				continue;
 
+			SV_EntityLeafs (ent);
 			for (i=0 ; i < ent->num_leafs ; i++)
 				if (pvs[ent->leafnums[i] >> 3] & (1 << (ent->leafnums[i]&7) ))
 					break;
 				
 			if (i == ent->num_leafs)
 				continue;		// not visible
+
+			if (!*PR_GetString(ent->v.model))
+				continue;
 		}
 
 		if (msg->maxsize - msg->cursize < 16)
@@ -1044,14 +1048,17 @@ SV_ModelIndex
 */
 int SV_ModelIndex (char *name)
 {
-	int		i;
+	int			i;
+	static int	last;		// names are unique, so a match is the match
 
 	if (!name || !name[0])
 		return 0;
 
+	if (sv.model_precache[last] && !strcmp(sv.model_precache[last], name))
+		return last;
 	for (i=0 ; i<MAX_MODELS && sv.model_precache[i] ; i++)
 		if (!strcmp(sv.model_precache[i], name))
-			return i;
+			return last = i;
 	if (i==MAX_MODELS || !sv.model_precache[i])
 		Host_Error ("SV_ModelIndex: model %s not precached", name);
 	return i;
@@ -1272,7 +1279,11 @@ void SV_SpawnServer (char *server)
 // allocate server memory
 	sv.max_edicts = MAX_EDICTS;
 
-	sv.edicts = Hunk_AllocName (sv.max_edicts*pr_edict_size, "edicts");
+	{	// `free' of every entity starts a cache line
+		byte	*mem = Hunk_AllocName (sv.max_edicts*pr_edict_size + 64, "edicts");
+
+		sv.edicts = (edict_t *)(mem + (-((size_t)mem + __builtin_offsetof (edict_t, free)) & 63));
+	}
 
 	sv.datagram.maxsize = sizeof(sv.datagram_buf);
 	sv.datagram.cursize = 0;

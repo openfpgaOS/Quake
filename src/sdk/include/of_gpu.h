@@ -497,6 +497,7 @@ static uint32_t _gpu_cmd_words;
 static uint32_t _gpu_batch_dma_base;
 static uint32_t _gpu_batch_dma_addr;
 static uint32_t _gpu_batch_index;
+static uint32_t _gpu_batch_limit;     /* words after which a batch goes to the GPU */
 static uint32_t _gpu_batch_inflight_mask;
 /* Set when a fence/flip token has been staged but not yet flushed —
  * forces the next of_gpu_kick() to publish even below the lazy-kick
@@ -545,6 +546,16 @@ static int      _gpu_span_hdr_valid;
 #define OF_GPU_STATE_TEXTURE  (1u << 1)
 
 #define OF_GPU_COMMAND_STREAM_BATCH_WORDS ((OF_GPU_RING_SIZE / 4u) - 1u)
+
+/* CPU ring transport: a staged batch is copied into the ring once it holds
+ * this many words.  The copy is complete when _gpu_flush_cmd_stream() returns,
+ * so every batch uses the same lines and they stay in the data cache.  Batches
+ * of up to 4,095 words in two buffers walked through 32 KB: a line fill and a
+ * writeback for every 16 words, and other data was displaced.  A single longer
+ * command still fits. */
+#ifndef OF_GPU_CPU_BATCH_WORDS
+#define OF_GPU_CPU_BATCH_WORDS 1024u
+#endif
 
 #if (OF_GPU_COMMAND_STREAM_BATCH_WORDS * 4u) > OF_GPU_BATCH_BUFFER_BYTES
 #error "GPU command stream buffer must fit in one reserved SDRAM scratch buffer"
@@ -733,8 +744,7 @@ static inline void _gpu_flush_cmd_stream(void) {
         _gpu_cmd_words = 0;
         _gpu_unflushed_sync = 0;
         _gpu_batch_inflight_mask = 0;
-        _gpu_select_batch_buffer(submit_index ^ 1u);
-        return;
+        return;   /* everything is copied: go on in the same buffer */
     }
 
     /* Publish the staged commands to DRAM — path is per-platform.
@@ -889,7 +899,7 @@ static inline void _gpu_stream_reserve_words(uint32_t words) {
         return;
     if (_gpu_batch_buf == NULL || words > OF_GPU_COMMAND_STREAM_BATCH_WORDS)
         __builtin_trap();
-    if (_gpu_cmd_words + words > OF_GPU_COMMAND_STREAM_BATCH_WORDS)
+    if (_gpu_cmd_words + words > _gpu_batch_limit)
         _gpu_flush_cmd_stream();
     _gpu_ring_ensure(words * 4u);
 }
@@ -943,6 +953,7 @@ static inline void of_gpu_init(void) {
     _gpu_base = of_get_caps()->gpu_base;
 
     _gpu_cpu_ring = 0;
+    _gpu_batch_limit = _gpu_cpu_ring ? OF_GPU_CPU_BATCH_WORDS : OF_GPU_COMMAND_STREAM_BATCH_WORDS;
     _gpu_wrptr = 0;
     _gpu_known_rdptr = 0;
     _gpu_cmd_words = 0;
@@ -1029,6 +1040,7 @@ static inline int of_gpu_use_cpu_ring(void) {
     if (!(status & GPU_STATUS_CPU_RING_CAP) || (status & GPU_STATUS_DMA_BUSY)) return 0;
     GPU_CTRL = GPU_CTRL_CPU_RING_SELECT;
     _gpu_cpu_ring = (GPU_STATUS & GPU_STATUS_CPU_RING_MODE) != 0;
+    _gpu_batch_limit = _gpu_cpu_ring ? OF_GPU_CPU_BATCH_WORDS : OF_GPU_COMMAND_STREAM_BATCH_WORDS;
     return _gpu_cpu_ring;
 }
 

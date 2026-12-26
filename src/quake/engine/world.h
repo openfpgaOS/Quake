@@ -50,6 +50,9 @@ void SV_UnlinkEdict (edict_t *ent);
 // so it doesn't clip against itself
 // flags ent->v.modified
 
+void SV_EntityLeafs (edict_t *ent);
+// computes ent->num_leafs and leafnums if they are not up to date
+
 void SV_LinkEdict (edict_t *ent, qboolean touch_triggers);
 // Needs to be called any time an entity changes origin, mins, maxs, or solid
 // flags ent->v.modified
@@ -63,6 +66,9 @@ int SV_TruePointContents (vec3_t p);
 // the non-true version remaps the water current contents to content_water
 
 edict_t	*SV_TestEntityPosition (edict_t *ent);
+
+int SV_HullStart (hull_t *hull, edict_t *ent, vec3_t p1, vec3_t p2);
+// a node of the level's hull that holds the move of ent between p1 and p2
 
 trace_t SV_Move (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int type, edict_t *passedict);
 // mins and maxs are reletive

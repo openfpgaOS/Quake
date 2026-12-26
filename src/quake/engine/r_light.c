@@ -153,6 +153,42 @@ LIGHT SAMPLING
 =============================================================================
 */
 
+/* The floor under a position never changes: remember the lightmap sample for
+ * the last positions.  Models that stand still ask for the same one again. */
+#define LIGHTSPOTS	64
+typedef struct
+{
+	int			pos[3];			// bits of the position
+	int			set;
+	msurface_t	*surf;			// NULL = nothing below
+	byte		*lightmap;		// NULL = surface without lightmap
+} lightspot_t;
+static lightspot_t	r_lightspots[LIGHTSPOTS];
+static msurface_t	*r_lightsurf;	// result of RecursiveLightPoint
+static byte			*r_lightsample;
+
+void R_ClearLightSpots (void)
+{
+	memset (r_lightspots, 0, sizeof(r_lightspots));
+}
+
+static int R_SpotLight (msurface_t *surf, byte *lightmap)
+{
+	int			r = 0, maps;
+	unsigned	scale;
+
+	for (maps = 0 ; maps < MAXLIGHTMAPS && surf->styles[maps] != 255 ;
+			maps++)
+	{
+		scale = d_lightstylevalue[surf->styles[maps]];
+		r += *lightmap * scale;
+		lightmap += ((surf->extents[0]>>4)+1) *
+				((surf->extents[1]>>4)+1);
+	}
+	return r >> 8;
+}
+
+/* Finds the sample, returns -1 if there is no surface below */
 int RecursiveLightPoint (mnode_t *node, vec3_t start, vec3_t end)
 {
 	int			r;
@@ -164,9 +200,6 @@ int RecursiveLightPoint (mnode_t *node, vec3_t start, vec3_t end)
 	int			s, t, ds, dt;
 	int			i;
 	mtexinfo_t	*tex;
-	byte		*lightmap;
-	unsigned	scale;
-	int			maps;
 
 	if (node->contents < 0)
 		return -1;		// didn't hit anything
@@ -218,32 +251,16 @@ int RecursiveLightPoint (mnode_t *node, vec3_t start, vec3_t end)
 		if ( ds > surf->extents[0] || dt > surf->extents[1] )
 			continue;
 
+		r_lightsurf = surf;
+		r_lightsample = NULL;
 		if (!surf->samples)
 			return 0;
 
 		ds >>= 4;
 		dt >>= 4;
 
-		lightmap = surf->samples;
-		r = 0;
-		if (lightmap)
-		{
-
-			lightmap += dt * ((surf->extents[0]>>4)+1) + ds;
-
-			for (maps = 0 ; maps < MAXLIGHTMAPS && surf->styles[maps] != 255 ;
-					maps++)
-			{
-				scale = d_lightstylevalue[surf->styles[maps]];
-				r += *lightmap * scale;
-				lightmap += ((surf->extents[0]>>4)+1) *
-						((surf->extents[1]>>4)+1);
-			}
-			
-			r >>= 8;
-		}
-		
-		return r;
+		r_lightsample = surf->samples + dt * ((surf->extents[0]>>4)+1) + ds;
+		return 0;
 	}
 
 // go down back side
@@ -253,19 +270,33 @@ int RecursiveLightPoint (mnode_t *node, vec3_t start, vec3_t end)
 int R_LightPoint (vec3_t p)
 {
 	vec3_t		end;
-	int			r;
+	int			r, pos[3];
+	lightspot_t	*spot;
 	
 	if (!cl.worldmodel->lightdata)
 		return 255;
-	
-	end[0] = p[0];
-	end[1] = p[1];
-	end[2] = p[2] - 2048;
-	
-	r = RecursiveLightPoint (cl.worldmodel->nodes, p, end);
-	
-	if (r == -1)
-		r = 0;
+
+	memcpy (pos, p, sizeof(pos));
+	r = pos[0] ^ (pos[1] >> 3) ^ pos[2];
+	spot = &r_lightspots[(r ^ (r >> 9) ^ (r >> 16)) & (LIGHTSPOTS - 1)];
+	if (!spot->set || spot->pos[0] != pos[0] || spot->pos[1] != pos[1]
+		|| spot->pos[2] != pos[2])
+	{
+		end[0] = p[0];
+		end[1] = p[1];
+		end[2] = p[2] - 2048;
+
+		r_lightsurf = NULL;
+		r_lightsample = NULL;
+		RecursiveLightPoint (cl.worldmodel->nodes, p, end);
+		spot->pos[0] = pos[0];
+		spot->pos[1] = pos[1];
+		spot->pos[2] = pos[2];
+		spot->set = 1;
+		spot->surf = r_lightsurf;
+		spot->lightmap = r_lightsample;
+	}
+	r = spot->lightmap ? R_SpotLight (spot->surf, spot->lightmap) : 0;
 
 	if (r < r_refdef.ambientlight)
 		r = r_refdef.ambientlight;

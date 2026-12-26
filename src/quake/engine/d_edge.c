@@ -112,6 +112,17 @@ void D_DrawSolidSurface (surf_t *surf, int color)
 
 	for (span=surf->spans ; span ; span=span->pnext)
 	{
+		if (d_mf_on && D_ModelsCross (span->u, span->v, span->count))
+		{	/* the background lies behind every model */
+			int		pos = 0, start, n;
+
+			while ((n = D_ModelsNextRun (span->u, span->v, span->count, &pos,
+					0, 0, &start)) != 0)
+				of_emit_clear_rect_addr((uint32_t)(uintptr_t)
+					((byte *)d_viewbuffer + screenwidth * span->v + span->u + start),
+					screenwidth, n, 1, (unsigned char)color);
+			continue;
+		}
 		of_emit_clear_rect_addr((uint32_t)(uintptr_t)
 			((byte *)d_viewbuffer + screenwidth * span->v + span->u),
 			screenwidth, span->count, 1, (unsigned char)color);
@@ -179,6 +190,11 @@ PQ_HOT void D_DrawSurfaces (void)
 	surfcache_t		*pcurrentcache;
 	vec3_t			world_transformed_modelorg;
 	vec3_t			local_modelorg;
+
+	/* First use of the GPU and of memory it reads (surface cache, sky, warp
+	 * rows) in this frame: the previous frame has to be done from here on. */
+	if (VID_SyncFrame ())
+		D_SetupFrame ();	/* latch the new draw buffer */
 
 	currententity = &cl_entities[0];
 	TransformVector (modelorg, transformed_modelorg);
@@ -249,7 +265,8 @@ PQ_HOT void D_DrawSurfaces (void)
 				if (!r_gpu_world_direct_active)
 				{
 					D_DrawSolidSurface (s, (int)r_clearcolor.value & 0xFF);
-					DS_TRACE (r_t_surfz, D_DrawZSpans (s->spans));
+					if (!d_mf_on)
+						DS_TRACE (r_t_surfz, D_DrawZSpans (s->spans));
 				}
 			}
 			else if (s->flags & SURF_DRAWTURB)
@@ -307,7 +324,7 @@ PQ_HOT void D_DrawSurfaces (void)
 
 				D_CalcGradients (pface);
 				DS_TRACE (r_t_surfturb, Turbulent8 (s->spans));
-				if (!pq_combined_z_active)
+				if (!pq_combined_z_active && !d_mf_on)
 				{
 					DS_TRACE (r_t_surfz, D_DrawZSpans (s->spans));
 				}
@@ -404,7 +421,7 @@ PQ_HOT void D_DrawSurfaces (void)
 
 				/* CPU-side z-fill for sprite/alias depth occlusion when the
 				 * selected world draw path did not co-write compatible z. */
-				if (!pq_combined_z_active)
+				if (!pq_combined_z_active && !d_mf_on)
 				{
 					DS_TRACE (r_t_surfz, D_DrawZSpans (s->spans));
 				}

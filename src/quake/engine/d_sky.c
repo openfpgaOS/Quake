@@ -126,7 +126,21 @@ void D_DrawSkyScans8 (espan_t *pspan)
 				.tex_w_mask = SKYSIZE - 1,
 				.tex_h_mask = SKYSIZE - 1,
 			};
-			of_emit_span(&sp);
+			if (d_mf_on && D_ModelsCross (u, v, spancount)) {
+				/* a model always lies in front of the sky */
+				of_emit_span_t run = sp;
+				int pos = 0, start, n;
+
+				while ((n = D_ModelsNextRun (u, v, spancount, &pos, 0, 0,
+						&start)) != 0) {
+					run.fb_addr = sp.fb_addr + (uint32_t)start;
+					run.s = s + start * sstep;
+					run.t = t + start * tstep;
+					run.count = (uint16_t)n;
+					of_emit_span(&run);
+				}
+			} else
+				of_emit_span(&sp);
 
 			u = u_next;
 			s = snext;

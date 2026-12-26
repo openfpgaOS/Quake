@@ -49,7 +49,9 @@ typedef struct surfcache_s
 	// CPU metadata writes (above) and HW pixel writes (data[]) are in
 	// separate cache lines, eliminating the need for fence.i in D_CacheSurface.
 	int					gpu_dirty;	// CPU rebuilt data[]; GPU needs cache clean before read
-	int					_pad[3];
+	unsigned			gpu_epoch;	// of_emit_retire_epoch when the GPU was last pointed at data[]
+	struct surfcache_s	*nextver;	// the same surface and mip level with other light or texture
+	int					_pad[1];
 	byte				data[4];	// width*height elements
 } surfcache_t;
 
@@ -119,6 +121,60 @@ void R_DrawSurfaceTris (struct msurface_s *fa, int miplevel);
  * or before reading the framebuffer back to CPU.  Idempotent. */
 void R_FlushWorldTriBatch (void);
 void Turbulent8 (espan_t *pspan);
+
+/* one row of a polygon of the weapon */
+typedef struct {
+	byte			*pdest, *ptex;
+	int				count, sfrac, tfrac, light;
+} aliasrow_t;
+
+/* vid_of.c: n rows of one polygon as GPU spans, without depth.  Returns 0 if
+ * the caller has to do it row by row. */
+int VID_EmitPolygonRows (const aliasrow_t *p, int n, int sstep, int tstep, int texwidth);
+
+/* ---- models before the world (d_scan.c, d_polyse.c, r_main.c) ----
+ * The CPU draws the alias models before the GPU draws the world, so it never
+ * waits for the GPU's depth values.  R_ModelsFirst decides per view.
+ *   d_mf_cells	depth of the model pixels for the CPU, cached: view number in
+ *				the upper half, 1/z in the lower.  Cells of older views count
+ *				as empty, nothing has to be cleared.
+ *   d_pzbuffer	gets 1/z + 1 of every model pixel.  The GPU depth tests the
+ *				world spans that cross a model (new >= old), so the model
+ *				still wins a tie.  Nothing else writes depth in such a view.
+ *   d_mf_rows	one bit per 16 pixels of a row: a model may have pixels here. */
+#define D_MF_MAXWIDTH	512		/* 32 blocks of 16 pixels */
+#define D_MF_MAXPIXELS	(320 * 240)
+
+extern int		d_mf_on;		/* the world of this view is drawn around its models */
+extern int		d_mf_draw;		/* these models are being drawn */
+extern int		d_mf_synced;	/* the draw buffer is ready for the CPU */
+extern int		d_mf_corners;	/* the box still has to follow the triangles (clipped models) */
+extern unsigned	d_mf_base;		/* view number << 16 */
+extern unsigned	d_mf_cells[D_MF_MAXPIXELS];
+extern unsigned	d_mf_rows[MAXHEIGHT];
+extern int		d_mf_box[4];	/* left, top, right, bottom of the model being drawn */
+
+int  D_ModelsFirstOk (void);
+void D_ModelsBegin (void);
+void D_ModelsSync (void);
+void D_ModelsCommit (void);
+void D_ModelsEnd (void);
+void D_ModelsClearDepth (void);
+int  D_ModelsNextRun (int u, int v, int count, int *pos, int izi, int izistep, int *start);
+
+/* May a model cover pixels of this span? */
+static inline unsigned D_ModelsCross (int u, int v, int count)
+{
+	return d_mf_rows[v] & ((2u << ((u + count - 1) >> 4)) - (1u << (u >> 4)));
+}
+
+static inline void D_ModelsBox (const int *p)
+{
+	if (p[0] < d_mf_box[0]) d_mf_box[0] = p[0];
+	if (p[0] > d_mf_box[2]) d_mf_box[2] = p[0];
+	if (p[1] < d_mf_box[1]) d_mf_box[1] = p[1];
+	if (p[1] > d_mf_box[3]) d_mf_box[3] = p[1];
+}
 void D_SpriteDrawSpans (sspan_t *pspan);
 
 void D_DrawSkyScans8 (espan_t *pspan);
@@ -154,6 +210,10 @@ extern int	d_vrectx, d_vrecty, d_vrectright_particle, d_vrectbottom_particle;
 extern int	d_y_aspect_shift, d_pix_min, d_pix_max, d_pix_shift;
 
 extern pixel_t	*d_viewbuffer;
+
+/* d_scan.c: the warp render target, read back by D_WarpScreen.  Rasterize
+ * into it through r_warpbuffer (its uncached alias), never through this one. */
+extern byte		d_warpbuffer[WARP_WIDTH * WARP_HEIGHT];
 
 extern short	*zspantable[MAXHEIGHT];
 

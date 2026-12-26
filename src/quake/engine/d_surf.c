@@ -35,7 +35,67 @@ extern int      r_c_surfmiss;
 int                                     sc_size;
 surfcache_t                     *sc_rover, *sc_base;
 
+/* vid_of.c: counts GPU drains, so a block whose gpu_epoch still matches it
+ * may be the texture source of a command the GPU has not run yet. */
+extern unsigned of_emit_retire_epoch;
+
 #define GUARDSIZE       4
+
+/*
+=================
+D_SCSyncGpu
+
+Retire the queued commands that sample this block before the CPU rebuilds
+its texels: same address, new contents, so the GPU must be past them and its
+texture cache must not hold the old texels either.
+=================
+*/
+static void D_SCSyncGpu (surfcache_t *c)
+{
+	if (c->gpu_epoch != of_emit_retire_epoch)
+		return;
+	of_emit_finish ();
+	of_emit_texture_cache_flush ();
+}
+
+/*
+ * Light animations: a surface has a block for each of its light levels, the
+ * last used one first.  The animations of the game have 2 to 26 levels.
+ */
+#define SC_MAXVERSIONS	26
+#define SC_WRAPFRAMES	300		/* the ring should last at least this long */
+static int	sc_versions = SC_MAXVERSIONS;
+static int	sc_wrapframe;
+
+/* Take a block out of its chain: whoever points to it now points past it. */
+static void D_SCUnlink (surfcache_t *c)
+{
+	if (!c->owner)
+		return;
+	*c->owner = c->nextver;
+	if (c->nextver)
+		c->nextver->owner = c->owner;
+	c->owner = NULL;
+	c->nextver = NULL;
+}
+
+static void D_SCLinkFirst (surfcache_t *c, surfcache_t **spot)
+{
+	c->nextver = *spot;
+	if (c->nextver)
+		c->nextver->owner = &c->nextver;
+	c->owner = spot;
+	*spot = c;
+}
+
+/* The ring starts again.  If that happens too often there is no room for so
+ * many levels. */
+static void D_SCWrapped (void)
+{
+	if (r_framecount - sc_wrapframe < SC_WRAPFRAMES && sc_versions > 1)
+		sc_versions >>= 1;
+	sc_wrapframe = r_framecount;
+}
 
 int     D_SurfaceCacheForRes (int width, int height)
 {
@@ -103,8 +163,10 @@ void D_InitCaches (void *buffer, int size)
 	
 	sc_base->next = NULL;
 	sc_base->owner = NULL;
+	sc_base->nextver = NULL;
 	sc_base->size = sc_size;
 	sc_base->gpu_dirty = 0;
+	sc_base->gpu_epoch = 0;
 	
 	D_ClearCacheGuard ();
 }
@@ -139,11 +201,15 @@ void D_FlushCaches (void)
 		}
 	}
 
+	sc_versions = SC_MAXVERSIONS;
+	sc_wrapframe = r_framecount - SC_WRAPFRAMES;
 	sc_rover = sc_base;
 	sc_base->next = NULL;
 	sc_base->owner = NULL;
+	sc_base->nextver = NULL;
 	sc_base->size = sc_size;
 	sc_base->gpu_dirty = 0;
+	sc_base->gpu_epoch = 0;
 }
 
 /*
@@ -176,14 +242,15 @@ surfcache_t     *D_SCAlloc (int width, int size)
 		if (sc_rover)
 		{
 			wrapped_this_time = true;
+			D_SCWrapped ();
 		}
 		sc_rover = sc_base;
 	}
 		
 // colect and free surfcache_t blocks until the rover block is large enough
 	new = sc_rover;
-	if (sc_rover->owner)
-		*sc_rover->owner = NULL;
+	D_SCSyncGpu (new);
+	D_SCUnlink (new);
 	
 	while (new->size < size)
 	{
@@ -191,8 +258,8 @@ surfcache_t     *D_SCAlloc (int width, int size)
 		sc_rover = sc_rover->next;
 		if (!sc_rover)
 			Sys_Error ("D_SCAlloc: hit the end of memory");
-		if (sc_rover->owner)
-			*sc_rover->owner = NULL;
+		D_SCSyncGpu (sc_rover);
+		D_SCUnlink (sc_rover);
 			
 		new->size += sc_rover->size;
 		new->next = sc_rover->next;
@@ -206,7 +273,9 @@ surfcache_t     *D_SCAlloc (int width, int size)
 		sc_rover->next = new->next;
 		sc_rover->width = 0;
 		sc_rover->owner = NULL;
+		sc_rover->nextver = NULL;
 		sc_rover->gpu_dirty = 0;
+		sc_rover->gpu_epoch = 0;
 		new->next = sc_rover;
 		new->size = size;
 	}
@@ -215,11 +284,13 @@ surfcache_t     *D_SCAlloc (int width, int size)
 	
 	new->width = width;
 	new->gpu_dirty = 0;
+	new->gpu_epoch = 0;
 // DEBUG
 	if (width > 0)
 		new->height = (size - sizeof(*new) + sizeof(new->data)) / width;
 
 	new->owner = NULL;              // should be set properly after return
+	new->nextver = NULL;
 
 	if (d_roverwrapped)
 	{
@@ -368,11 +439,9 @@ PQ_HOT byte D_GpuLightSurface (msurface_t *surface, int miplevel)
 
 PQ_FASTTEXT surfcache_t *D_CacheSurface (msurface_t *surface, int miplevel)
 {
-	surfcache_t     *cache;
+	surfcache_t     *cache, *c, **spot;
+	int             versions;
 
-//
-// if the surface is animating or flashing, flush the cache
-//
 	r_drawsurf.texture = R_TextureAnimation (surface->texinfo->texture);
 	r_drawsurf.lightadj[0] = d_lightstylevalue[surface->styles[0]];
 	r_drawsurf.lightadj[1] = d_lightstylevalue[surface->styles[1]];
@@ -382,7 +451,8 @@ PQ_FASTTEXT surfcache_t *D_CacheSurface (msurface_t *surface, int miplevel)
 //
 // see if the cache holds apropriate data
 //
-	cache = surface->cachespots[miplevel];
+	spot = &surface->cachespots[miplevel];
+	cache = *spot;
 
 	if (cache && !cache->dlight && surface->dlightframe != r_framecount
 			&& cache->texture == r_drawsurf.texture
@@ -391,6 +461,39 @@ PQ_FASTTEXT surfcache_t *D_CacheSurface (msurface_t *surface, int miplevel)
 			&& cache->lightadj[2] == r_drawsurf.lightadj[2]
 			&& cache->lightadj[3] == r_drawsurf.lightadj[3] )
 		return cache;
+
+//
+// the light or the texture has changed: is there a block from the last time?
+// If not, take a new one, or the one that was not used for longest if the
+// surface has enough of them.  A block with a dynamic light is used again.
+//
+	if (cache && !cache->dlight && surface->dlightframe != r_framecount)
+	{
+		versions = 1;
+		for (c = cache->nextver ; c ; c = c->nextver)
+		{
+			versions++;
+			cache = c;
+			if (!c->dlight
+				&& c->texture == r_drawsurf.texture
+				&& c->lightadj[0] == r_drawsurf.lightadj[0]
+				&& c->lightadj[1] == r_drawsurf.lightadj[1]
+				&& c->lightadj[2] == r_drawsurf.lightadj[2]
+				&& c->lightadj[3] == r_drawsurf.lightadj[3])
+			{
+				D_SCUnlink (c);
+				D_SCLinkFirst (c, spot);
+				return c;
+			}
+		}
+		if (versions < sc_versions)
+			cache = NULL;
+		else
+		{
+			D_SCUnlink (cache);
+			D_SCLinkFirst (cache, spot);
+		}
+	}
 
 	/* miss path — rebuild the lit surface block ([surf] cache bucket) */
 	float _ts = host_speeds.value ? Sys_FloatTime () : 0;
@@ -411,11 +514,16 @@ PQ_FASTTEXT surfcache_t *D_CacheSurface (msurface_t *surface, int miplevel)
 	{
 		cache = D_SCAlloc (r_drawsurf.surfwidth,
 						   r_drawsurf.surfwidth * r_drawsurf.surfheight);
-		surface->cachespots[miplevel] = cache;
-		cache->owner = &surface->cachespots[miplevel];
+		D_SCLinkFirst (cache, spot);
 		cache->mipscale = surfscale;
 	}
-	
+	else
+	{
+	// relighting an animated or dlit block: the GPU may still owe a read
+	// of the texels this rebuild is about to replace
+		D_SCSyncGpu (cache);
+	}
+
 	if (surface->dlightframe == r_framecount)
 		cache->dlight = 1;
 	else

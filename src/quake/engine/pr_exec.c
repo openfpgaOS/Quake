@@ -371,6 +371,11 @@ The statements executed since the last update are seg - runaway.
 #define	OPB		((eval_t *)&globals[st->b])
 #define	OPC		((eval_t *)&globals[st->c])
 
+// Result of a comparison: the bits of 1.0 or 0.0.  OP_IF and OP_IFNOT test the
+// bits, and with -ffast-math the compiler may pass on an operand that equals
+// zero instead of a constant 0.0; an operand of -0.0 would then count as true.
+#define	PR_TRUTH(x)	((x) ? 0x3f800000 : 0)
+
 #define	NEXT()								\
 	{										\
 		if (!--runaway)						\
@@ -528,73 +533,73 @@ L_BITOR:
 
 
 L_GE:
-	OPC->_float = OPA->_float >= OPB->_float;
+	OPC->_int = PR_TRUTH (OPA->_float >= OPB->_float);
 	NEXT ();
 L_LE:
-	OPC->_float = OPA->_float <= OPB->_float;
+	OPC->_int = PR_TRUTH (OPA->_float <= OPB->_float);
 	NEXT ();
 L_GT:
-	OPC->_float = OPA->_float > OPB->_float;
+	OPC->_int = PR_TRUTH (OPA->_float > OPB->_float);
 	NEXT ();
 L_LT:
-	OPC->_float = OPA->_float < OPB->_float;
+	OPC->_int = PR_TRUTH (OPA->_float < OPB->_float);
 	NEXT ();
 L_AND:
-	OPC->_float = OPA->_float && OPB->_float;
+	OPC->_int = PR_TRUTH (OPA->_float && OPB->_float);
 	NEXT ();
 L_OR:
-	OPC->_float = OPA->_float || OPB->_float;
+	OPC->_int = PR_TRUTH (OPA->_float || OPB->_float);
 	NEXT ();
 
 L_NOT_F:
-	OPC->_float = !OPA->_float;
+	OPC->_int = PR_TRUTH (!OPA->_float);
 	NEXT ();
 L_NOT_V:
 	a = OPA;
-	OPC->_float = !a->vector[0] && !a->vector[1] && !a->vector[2];
+	OPC->_int = PR_TRUTH (!a->vector[0] && !a->vector[1] && !a->vector[2]);
 	NEXT ();
 L_NOT_S:
 	a = OPA;
 	PR_SYNC ();		// PR_GetString can Host_Error
-	OPC->_float = !a->string || !*PR_GetString(a->string);
+	OPC->_int = PR_TRUTH (!a->string || !*PR_GetString(a->string));
 	NEXT ();
 L_NOT_FNC:
-	OPC->_float = !OPA->function;
+	OPC->_int = PR_TRUTH (!OPA->function);
 	NEXT ();
 L_NOT_ENT:
-	OPC->_float = (PROG_TO_EDICT(OPA->edict) == sv.edicts);
+	OPC->_int = PR_TRUTH ((PROG_TO_EDICT(OPA->edict) == sv.edicts));
 	NEXT ();
 
 L_EQ_F:
-	OPC->_float = OPA->_float == OPB->_float;
+	OPC->_int = PR_TRUTH (OPA->_float == OPB->_float);
 	NEXT ();
 L_EQ_V:
 	a = OPA;	b = OPB;
-	OPC->_float = (a->vector[0] == b->vector[0]) &&
+	OPC->_int = PR_TRUTH ((a->vector[0] == b->vector[0]) &&
 				(a->vector[1] == b->vector[1]) &&
-				(a->vector[2] == b->vector[2]);
+				(a->vector[2] == b->vector[2]));
 	NEXT ();
 L_EQ_S:
 	a = OPA;	b = OPB;
 	PR_SYNC ();
-	OPC->_float = !strcmp(PR_GetString(a->string),PR_GetString(b->string));
+	OPC->_int = PR_TRUTH (!strcmp(PR_GetString(a->string),PR_GetString(b->string)));
 	NEXT ();
 L_EQ_E:
-	OPC->_float = OPA->_int == OPB->_int;
+	OPC->_int = PR_TRUTH (OPA->_int == OPB->_int);
 	NEXT ();
 L_EQ_FNC:
-	OPC->_float = OPA->function == OPB->function;
+	OPC->_int = PR_TRUTH (OPA->function == OPB->function);
 	NEXT ();
 
 
 L_NE_F:
-	OPC->_float = OPA->_float != OPB->_float;
+	OPC->_int = PR_TRUTH (OPA->_float != OPB->_float);
 	NEXT ();
 L_NE_V:
 	a = OPA;	b = OPB;
-	OPC->_float = (a->vector[0] != b->vector[0]) ||
+	OPC->_int = PR_TRUTH ((a->vector[0] != b->vector[0]) ||
 				(a->vector[1] != b->vector[1]) ||
-				(a->vector[2] != b->vector[2]);
+				(a->vector[2] != b->vector[2]));
 	NEXT ();
 L_NE_S:
 	a = OPA;	b = OPB;
@@ -602,10 +607,10 @@ L_NE_S:
 	OPC->_float = strcmp(PR_GetString(a->string),PR_GetString(b->string));
 	NEXT ();
 L_NE_E:
-	OPC->_float = OPA->_int != OPB->_int;
+	OPC->_int = PR_TRUTH (OPA->_int != OPB->_int);
 	NEXT ();
 L_NE_FNC:
-	OPC->_float = OPA->function != OPB->function;
+	OPC->_int = PR_TRUTH (OPA->function != OPB->function);
 	NEXT ();
 
 //==================

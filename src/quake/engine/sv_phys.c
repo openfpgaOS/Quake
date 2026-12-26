@@ -1207,7 +1207,14 @@ void SV_CheckWaterTransition (edict_t *ent)
 	point[2] = ent->v.origin[2] + ent->v.mins[2] + 1;	
 	cont = SV_PointContents (point);
 #else
-	cont = SV_PointContents (ent->v.origin);
+	if (ent->watercache.value && SV_SamePos (ent->v.origin, ent->watercache.pos))
+		cont = ent->watercache.value;
+	else
+	{
+		cont = SV_PointContents (ent->v.origin);
+		VectorCopy (ent->v.origin, ent->watercache.pos);
+		ent->watercache.value = cont;
+	}
 #endif
 	if (!ent->v.watertype)
 	{	// just spawned here

@@ -80,7 +80,7 @@ them the four run interleaved, which fills each other's FPU latency.  Same
 answer as four SV_PointContents calls, without their early out.
 =============
 */
-static qboolean SV_CornersAllSolid (vec3_t mins, vec3_t maxs, float z)
+static qboolean SV_CornersAllSolid (edict_t *ent, vec3_t mins, vec3_t maxs, float z)
 {
 	hull_t		*hull;
 	mclipnode_t	*clipnodes, *node;
@@ -106,7 +106,7 @@ static qboolean SV_CornersAllSolid (vec3_t mins, vec3_t maxs, float z)
 
 // shared prefix: an axis plane sees only two distinct corner distances, and
 // the corners only part when those two straddle it
-	num = 0;
+	num = SV_HullStart (hull, ent, lo, hi);
 	while (num >= 0)
 	{
 		node = clipnodes + num;
@@ -205,7 +205,7 @@ qboolean SV_CheckBottom (edict_t *ent)
 // if all of the points under the corners are solid world, don't bother
 // with the tougher checks
 // the corners must be within 16 of the midpoint
-	if (!SV_CornersAllSolid (mins, maxs, mins[2] - 1))
+	if (!SV_CornersAllSolid (ent, mins, maxs, mins[2] - 1))
 		goto realcheck;
 
 	c_yes++;

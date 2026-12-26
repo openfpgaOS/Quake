@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // Z_zone.c
 
 #include "quakedef.h"
+#include "of_emit.h"
 
 #define	DYNAMIC_SIZE	0xc000
 
@@ -834,6 +835,8 @@ void Cache_Free (cache_user_t *c)
 
 	if (!c->data)
 		Sys_Error ("Cache_Free: not allocated");
+
+	of_emit_prepare_framebuffer_for_cpu ();	/* the GPU may still read a skin or picture in this block */
 
 	cs = ((cache_system_t *)c->data) - 1;
 
