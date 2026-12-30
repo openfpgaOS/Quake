@@ -320,6 +320,7 @@ typedef struct model_s
 	synctype_t	synctype;
 	
 	int			flags;
+	void		*r30;			// os30: surfaces or mesh, see os30/r30.c
 
 //
 // volume occupied by the model

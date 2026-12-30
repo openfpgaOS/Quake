@@ -41,6 +41,10 @@ quakeparms_t host_parms;
 qboolean	host_initialized;		// true if into command execution
 
 float		host_frametime;
+qboolean	host_ticking, host_dotick = true;
+float		host_tickclock;
+static float	host_tickaccum;		// time that the game logic has not run yet
+static float	host_ticksmooth;	// average picture time
 float		host_time;
 float		realtime;				// without any filtering or bounding
 float		oldrealtime;			// last frame run
@@ -60,6 +64,7 @@ byte		*host_colormap;
 cvar_t	host_framerate = {"host_framerate","0"};	// set for slow motion
 cvar_t	host_speeds = {"host_speeds","0"};			// set for running times
 
+cvar_t	sv_tickrate = {"sv_tickrate","30",true};
 cvar_t	sys_ticrate = {"sys_ticrate","0.05"};
 
 cvar_t	fraglimit = {"fraglimit","0",false,true};
@@ -261,6 +266,7 @@ void Host_InitLocal (void)
 	}
 
 	Cvar_RegisterVariable (&sys_ticrate);
+	Cvar_RegisterVariable (&sv_tickrate);
 
 	Cvar_RegisterVariable (&fraglimit);
 	Cvar_RegisterVariable (&timelimit);
@@ -681,6 +687,61 @@ void Host_ServerFrame (void)
 
 /*
 ==================
+Host_Tick
+
+A local game runs its logic at sv_tickrate steps per second. The pictures in
+between interpolate (CL_LerpPoint). Sets host_ticking and host_dotick and
+returns the length of the step. Pictures slower than the rate get one step
+each, as long as the picture.
+==================
+*/
+static float Host_Tick (void)
+{
+	float	len, dt, lag;
+
+	if (!sv.active || svs.maxclients != 1 || sv_tickrate.value < 10
+		|| cls.state != ca_connected || cls.signon != SIGNONS
+		|| cls.demoplayback || cls.timedemo)
+	{
+		host_ticking = false;
+		host_dotick = true;
+		return host_frametime;
+	}
+
+	if (!host_ticking)
+	{
+		host_ticking = true;
+		host_tickaccum = 0;
+		host_ticksmooth = host_frametime;
+	}
+
+	len = 1.0f / sv_tickrate.value;
+	dt = len;
+	host_ticksmooth += (host_frametime - host_ticksmooth) * 0.125f;
+	host_tickaccum += host_frametime;
+
+// step in the picture nearest to the due time
+	host_dotick = host_tickaccum >= len - 0.5f*host_frametime;
+	if (host_dotick)
+	{
+		if (host_frametime >= len && host_tickaccum > 0)
+			dt = host_tickaccum > 0.1f ? 0.1f : host_tickaccum;
+		host_tickaccum -= dt;
+		if (host_tickaccum > len)
+			host_tickaccum = 0;		// never try to catch up
+	}
+
+// the client stays far enough behind to always have a step to move towards
+	lag = len - 0.5f*host_ticksmooth;
+	if (lag < 0)
+		lag = 0;
+	host_tickclock = host_tickaccum - lag;
+	return dt;
+}
+
+
+/*
+==================
 Host_Frame
 
 Runs all active servers
@@ -709,6 +770,7 @@ void _Host_Frame (float time)
 	extern float		r_t_surfcache, r_t_surfz, r_t_surfsky, r_t_surfturb;
 	extern int		r_c_surfmiss;
 	extern unsigned	Sys_Micros (void);
+	float				ticktime;
 
 	if (setjmp (host_abortserver) )
 		return;			// something bad happened, or the server disconnected
@@ -732,6 +794,7 @@ void _Host_Frame (float time)
 	NET_Poll();
 
 // if running the server locally, make intentions now
+	ticktime = Host_Tick ();
 	if (sv.active)
 		CL_SendCmd ();
 	
@@ -744,8 +807,15 @@ void _Host_Frame (float time)
 // check for commands typed to the host
 	Host_GetConsoleCommands ();
 	
-	if (sv.active)
+	if (sv.active && (host_dotick || !host_ticking))
+	{
+		float	picturetime = host_frametime;
+
+		if (host_ticking)
+			host_frametime = ticktime;
 		Host_ServerFrame ();
+		host_frametime = picturetime;
+	}
 
 //-------------------
 //

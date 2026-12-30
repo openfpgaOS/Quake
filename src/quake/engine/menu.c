@@ -1079,7 +1079,7 @@ again:
 #ifdef _WIN32
 #define	OPTIONS_ITEMS	14
 #else
-#define	OPTIONS_ITEMS	13
+#define	OPTIONS_ITEMS	14
 #endif
 
 #define	SLIDER_RANGE	10
@@ -1178,6 +1178,12 @@ void M_AdjustSliders (int dir)
 		Cvar_SetValue ("lookstrafe", !lookstrafe.value);
 		break;
 
+#ifndef _WIN32
+	case 13:	// game logic at 30 steps per second
+		Cvar_SetValue ("sv_tickrate", sv_tickrate.value ? 0 : 30);
+		break;
+#endif
+
 #ifdef _WIN32
 	case 13:	// _windowed_mouse
 		Cvar_SetValue ("_windowed_mouse", !_windowed_mouse.value);
@@ -1264,6 +1270,11 @@ void M_Options_Draw (void)
 	if (vid_menudrawfn)
 		M_Print (16, 128, "         Video Options");
 
+#ifndef _WIN32
+	M_Print (16, 136, "         30 Hz Physics");
+	M_DrawCheckbox (220, 136, sv_tickrate.value);
+#endif
+
 #ifdef _WIN32
 	if (modestate == MS_WINDOWED)
 	{
@@ -1336,7 +1347,7 @@ void M_Options_Key (int k)
 		if (k == K_UPARROW)
 			options_cursor = 11;
 		else
-			options_cursor = 0;
+			options_cursor = OPTIONS_ITEMS > 13 ? 13 : 0;
 	}
 
 #ifdef _WIN32

@@ -26,7 +26,8 @@ RUNTIME   = $(ROOT)/runtime
 # alongside the Makefile (PAKs etc. are usually user-supplied).
 GAME_ASSETS = $(wildcard *.wad *.pak *.dat *.png)
 
-SRCS        = $(filter-out $(if $(filter 1,$(PGO_TRAIN)),,engine/pgo_train.c),$(wildcard engine/*.c))
+SOFT        = $(wildcard engine/d_*.c) $(filter-out engine/r_efrag.c engine/r_light.c engine/r_part.c,$(wildcard engine/r_*.c)) engine/vid_of.c engine/draw.c engine/pgo_train.c
+SRCS        = $(filter-out $(SOFT),$(wildcard engine/*.c)) $(wildcard os30/*.c)
 SRCS_CXX    =
 
 # Engine was written in the 90s — relax the warning diet so vanilla
@@ -54,6 +55,13 @@ CFLAGS += -ffast-math -fno-math-errno -fno-trapping-math
 # was apples-to-oranges — that capture was at AET 151 (5× sparser).
 CFLAGS  += -O3 -flto=auto
 LDFLAGS += -O3 -flto=auto
+
+# The os30 renderer: Quake 2's GL layer with its flags.
+Q30_OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(wildcard os30/*.c))
+Q30_FLAGS = -Ios30 -Ios30/openfpga -DYQ2_OPENFPGA=1 -DYQ2_GL1_GLES=1 -DOFQ2_GPU_PROFILE=0 -fsingle-precision-constant \
+	-fno-associative-math -ffp-contract=off -fno-strict-aliasing -fwrapv -include $(CURDIR)/os30/of_mathf.h
+
+$(Q30_OBJS): CFLAGS += $(Q30_FLAGS)
 
 PGO_FLAGS ?= -fprofile-partial-training
 # These files are compiled without their counters: with them GCC sums texture gradients, clip planes and positions in

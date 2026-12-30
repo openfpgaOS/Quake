@@ -31,7 +31,7 @@
  * Same step-down pattern the surface cache already uses, so a device
  * with less SDRAM degrades instead of failing to boot. */
 #define QUAKE_HEAP_MIN      (16u * 1024u * 1024u)
-#define QUAKE_HEAP_MAX      (40u * 1024u * 1024u)
+#define QUAKE_HEAP_MAX      (24u * 1024u * 1024u)   /* os30: the rest is for wall pieces and textures */
 #define QUAKE_HEAP_RESERVE  (6u * 1024u * 1024u)   /* textures/audio/misc */
 #define QUAKE_SURFCACHE_CAP (8u * 1024u * 1024u)   /* mirrors SURFCACHE_MAX */
 

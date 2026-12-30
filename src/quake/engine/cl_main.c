@@ -396,6 +396,37 @@ float	CL_LerpPoint (void)
 
 	f = cl.mtime[0] - cl.mtime[1];
 	
+	if (host_ticking && f && !cl_nolerp.value)
+	{	// local game with sv_tickrate: follow the clock of the game logic,
+		// at most 10% faster or slower than real time
+		float	t, e, m;
+
+		if (f >= 0.1f)
+		{
+			cl.mtime[1] = cl.mtime[0] - 0.1f;
+			f = 0.1f;
+		}
+		t = cl.time;
+		e = cl.mtime[0] + host_tickclock - t;
+		m = 0.1f * host_frametime;
+		if (e < 0.1f && e > -0.1f)
+		{
+			if (e > m)
+				e = m;
+			else if (e < -m)
+				e = -m;
+		}
+		t += e;
+		if (t < cl.oldtime)
+			t = cl.oldtime;
+		if (t < cl.mtime[1])
+			t = cl.mtime[1];
+		if (t > cl.mtime[0])
+			t = cl.mtime[0];
+		cl.time = t;
+		return (t - cl.mtime[1]) / f;
+	}
+
 	if (!f || cl_nolerp.value || cls.timedemo || sv.active)
 	{
 		cl.time = cl.mtime[0];
@@ -691,6 +722,32 @@ int CL_ReadFromServer (void)
 
 /*
 =================
+CL_TickMove
+
+The game logic runs less often than the pictures: send the average move of
+the pictures since the last step, so that short presses count. Buttons and
+impulses stay set until they are sent.
+=================
+*/
+static void CL_TickMove (usercmd_t *cmd)
+{
+	static float	fwd, side, up, sum;
+
+	fwd += cmd->forwardmove * host_frametime;
+	side += cmd->sidemove * host_frametime;
+	up += cmd->upmove * host_frametime;
+	sum += host_frametime;
+	if (!host_dotick)
+		return;
+	cmd->forwardmove = fwd / sum;
+	cmd->sidemove = side / sum;
+	cmd->upmove = up / sum;
+	fwd = side = up = sum = 0;
+	CL_SendMove (cmd);
+}
+
+/*
+=================
 CL_SendCmd
 =================
 */
@@ -710,7 +767,10 @@ void CL_SendCmd (void)
 		IN_Move (&cmd);
 	
 	// send the unreliable message
-		CL_SendMove (&cmd);
+		if (!host_ticking)
+			CL_SendMove (&cmd);
+		else
+			CL_TickMove (&cmd);
 	
 	}
 

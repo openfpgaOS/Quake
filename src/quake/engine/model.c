@@ -426,7 +426,7 @@ void Mod_LoadTextures (lump_t *l)
 		of_emit_cache_clean_forget (tx, (uint32_t)(sizeof(texture_t) + pixels));
 		
 		if (!Q_strncmp(mt->name,"sky",3))	
-			R_InitSky (tx);
+			;
 	}
 
 //

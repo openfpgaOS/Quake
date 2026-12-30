@@ -535,7 +535,14 @@ void CL_ParseUpdate (int bits)
 	//johnfitz
 
 	if ( bits & U_NOLERP )
+	{
 		ent->forcelink = true;
+		if (host_ticking)
+		{	// stay there in the pictures until the next message
+			VectorCopy (ent->msg_origins[0], ent->msg_origins[1]);
+			VectorCopy (ent->msg_angles[0], ent->msg_angles[1]);
+		}
+	}
 
 	if ( forcelink )
 	{	// didn't have an update last message

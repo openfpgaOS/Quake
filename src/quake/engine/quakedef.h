@@ -338,6 +338,10 @@ extern	cvar_t		developer;
 
 extern	qboolean	host_initialized;		// true if into command execution
 extern	float		host_frametime;
+extern	cvar_t		sv_tickrate;		// game logic steps per second, 0 = one per picture
+extern	qboolean	host_ticking;		// the local game runs at sv_tickrate
+extern	qboolean	host_dotick;		// the game logic runs in this picture
+extern	float		host_tickclock;		// client time that CL_LerpPoint aims at, minus cl.mtime[0]
 extern	byte		*host_basepal;
 extern	byte		*host_colormap;
 extern	int			host_framecount;	// incremented every frame, never reset
