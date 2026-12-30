@@ -17,6 +17,7 @@ ofgl_world_poly_t *OFGL_BuildWorldPoly(void *storage, const float *verts, int nu
 void OFGL_SetWorldPolyPage(ofgl_world_poly_t *poly, int texnum);
 int OFGL_WorldPagesApart(void);
 /* The luxel each of its corners shows, y * 128 + x on the lightmap page. */
+const float *OFGL_WorldPolyVerts(const ofgl_world_poly_t *poly);	/* 7 per corner */
 const uint16_t *OFGL_WorldPolyLuxels(const ofgl_world_poly_t *poly, int *count);
 /* Call before freeing a model hunk that holds world polygons. */
 void OFGL_WorldStorageRelease(void);

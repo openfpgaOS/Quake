@@ -3617,6 +3617,12 @@ OFGL_BuildWorldPoly(void *storage, const float *verts, int count)
 	return p;
 }
 
+const float *
+OFGL_WorldPolyVerts(const ofgl_world_poly_t *poly)
+{
+	return poly->verts;
+}
+
 const uint16_t *
 OFGL_WorldPolyLuxels(const ofgl_world_poly_t *poly, int *count)
 {

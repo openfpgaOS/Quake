@@ -15,9 +15,9 @@
  * through the box can be in front of a part of it: it needs its depth, too, but
  * takes nothing away. */
 
-#define OFGL_TESTED_POLYS 1024
+#define OFGL_TESTED_POLYS 3072
 #define OFGL_TESTED_NEEDS 2048
-#define OFGL_TESTED_LINES 2048
+#define OFGL_TESTED_LINES 6144
 #define OFGL_PATCHES 8
 
 /* In pixels drawn with depth: what another state and the set-up of the

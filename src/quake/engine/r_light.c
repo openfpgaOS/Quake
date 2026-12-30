@@ -129,8 +129,7 @@ void R_PushDlights (void)
 	int		i;
 	dlight_t	*l;
 
-	if (!r_dynamic.value)
-		return;
+	return;		/* os30/r30.c finds the lit surfaces itself */
 
 	r_dlightframecount = r_framecount + 1;	// because the count hasn't
 												//  advanced yet for this frame

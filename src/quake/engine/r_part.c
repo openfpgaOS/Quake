@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "r_local.h"
+#include "../os30/r30.h"
 
 #define MAX_PARTICLES			2048	// default max # of particles at one
 										//  time
@@ -721,7 +722,16 @@ void R_DrawParticles (void)
 		glTexCoord2f (0,1);
 		glVertex3f (p->org[0] + right[0]*scale, p->org[1] + right[1]*scale, p->org[2] + right[2]*scale);
 #else
-		D_DrawParticle (p);
+		{	/* what is in front of the eye; drawn by os30/r30.c */
+			float x = p->org[0] - r_origin[0], y = p->org[1] - r_origin[1], z = p->org[2] - r_origin[2];
+			part30_t *d = &r30_parts[r30_numparts];
+			if (x*vpn[0] + y*vpn[1] + z*vpn[2] > 4 && r30_numparts < MAX_PARTS30 - 1)
+			{
+				d->org[0] = p->org[0]; d->org[1] = p->org[1]; d->org[2] = p->org[2];
+				d->color = (int)p->color & 255; d->alpha = 1;
+				r30_numparts++;
+			}
+		}
 #endif
 		p->org[0] += p->vel[0]*frametime;
 		p->org[1] += p->vel[1]*frametime;

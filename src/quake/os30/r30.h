@@ -14,3 +14,12 @@ void Draw_Reload (void);
 extern unsigned char q30_corner[256];	/* light at a corner, for textures 1.5 x as bright */
 extern float q30_scale;			/* pixels per unit of vid.width */
 void OFGL_UseLightUnit (int on);
+#define TEX_SPRITES		3700
+#define TEX_PARTICLE	3780
+#define TEX_SKYFRONT	3790
+#define TEX_TURB		3840	/* 32 pictures per liquid */
+#define MAX_TURB		7
+typedef struct { float org[3]; int color; float alpha; } part30_t;
+#define MAX_PARTS30	2048
+extern part30_t r30_parts[MAX_PARTS30];
+extern int r30_numparts;

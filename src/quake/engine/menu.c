@@ -1079,12 +1079,13 @@ again:
 #ifdef _WIN32
 #define	OPTIONS_ITEMS	14
 #else
-#define	OPTIONS_ITEMS	14
+#define	OPTIONS_ITEMS	16
 #endif
 
 #define	SLIDER_RANGE	10
 
 int		options_cursor;
+extern cvar_t	r_dynamic, r_drawparticles;
 
 void M_Menu_Options_f (void)
 {
@@ -1182,6 +1183,14 @@ void M_AdjustSliders (int dir)
 	case 13:	// game logic at 30 steps per second
 		Cvar_SetValue ("sv_tickrate", sv_tickrate.value ? 0 : 30);
 		break;
+
+	case 14:	// light from explosions, shots and rockets
+		Cvar_SetValue ("r_dynamic", !r_dynamic.value);
+		break;
+
+	case 15:	// blood, sparks and smoke
+		Cvar_SetValue ("r_drawparticles", !r_drawparticles.value);
+		break;
 #endif
 
 #ifdef _WIN32
@@ -1273,6 +1282,12 @@ void M_Options_Draw (void)
 #ifndef _WIN32
 	M_Print (16, 136, "         30 Hz Physics");
 	M_DrawCheckbox (220, 136, sv_tickrate.value);
+
+	M_Print (16, 144, "        Dynamic Lights");
+	M_DrawCheckbox (220, 144, r_dynamic.value);
+
+	M_Print (16, 152, "             Particles");
+	M_DrawCheckbox (220, 152, r_drawparticles.value);
 #endif
 
 #ifdef _WIN32

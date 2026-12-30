@@ -1,6 +1,5 @@
 /* os30 prototype: Quake's world, doors, monsters and weapon through Quake 2's
- * GL layer (of_gl1.c). Left out: explosion sprites, particles, moving water,
- * the second sky layer, dynamic lights on walls. */
+ * GL layer (of_gl1.c). */
 #include "quakedef.h"
 #include "r_local.h"
 #include "d_local.h"
@@ -11,12 +10,13 @@
 
 /* ---- what the rest of the engine expects of the renderer ---- */
 cvar_t	r_drawentities = {"r_drawentities","1"}, r_drawviewmodel = {"r_drawviewmodel","1"};
-cvar_t	r_drawparticles = {"r_drawparticles","0"}, r_dynamic = {"r_dynamic","0"};
+cvar_t	r_drawparticles = {"r_drawparticles","1",true}, r_dynamic = {"r_dynamic","1",true};
 cvar_t	r_fullbright = {"r_fullbright","0"}, r_ambient = {"r_ambient","0"}, r_waterwarp = {"r_waterwarp","0"};
 cvar_t	r_drawworld = {"r_drawworld","1"};
 refdef_t	r_refdef;
 vec3_t	vup, vpn, vright, r_origin, modelorg, r_entorigin;
 vec3_t	r_pright, r_pup, r_ppn;
+float	xscaleshrink, yscaleshrink;
 entity_t	*currententity;
 int		r_framecount = 1, r_visframecount, d_lightstylevalue[256], r_pixbytes = 1;
 mleaf_t	*r_viewleaf, *r_oldviewleaf;
@@ -36,10 +36,12 @@ typedef struct s30_s
 	unsigned short	tex;		/* number in r30_tex */
 	unsigned char	flags;		/* SURF_PLANEBACK, S30_* */
 	unsigned char	page;
-	unsigned char	light_s, light_t, smax, tmax;
+	unsigned char	light_s, light_t, smax, tmax, lit;
 	unsigned char	styles[MAXLIGHTMAPS];
 	short			cached[MAXLIGHTMAPS];
 	int				sky;		/* first sky polygon + 1 */
+	short			box[6];		/* mins, maxs */
+	struct s30_s	*fine;		/* cut small, for dynamic lights */
 	struct s30_s	*more;		/* the rest of a polygon with over 32 corners */
 } s30_t;
 #define S30_LOOSE	0x40
@@ -65,10 +67,38 @@ static unsigned short r30_used[MAX_TEX30], r30_numused;
 static void		*r30_blocks[2048];	/* memory of this map */
 static int		r30_numblocks;
 static byte		*r30_pool; static int r30_left;
+/* Walls that a dynamic light falls on are cut small in a memory of their own,
+ * which starts again when it is full. */
+#define FINE_BLOCKS	40
+#define MAX_FINE	2048
+static byte		*r30_fineblock[FINE_BLOCKS];
+static s30_t	*r30_finelist[MAX_FINE];
+static int		r30_fineused, r30_fineat, r30_numfine, r30_force;	/* force: largest size of a piece, or 0 */
+static void *R30_FineAlloc (int size)
+{
+	void *p;
+	if (r30_fineat + size > 65536) { r30_fineused++; r30_fineat = 0; }
+	p = (byte *)(((uintptr_t)r30_fineblock[r30_fineused] + 63) & ~63) + r30_fineat;
+	r30_fineat += size;
+	return memset (p, 0, size);
+}
+static int R30_FineRoom (void)
+{
+	int i;
+	if (r30_fineused >= FINE_BLOCKS - 2 || r30_numfine == MAX_FINE) return 0;
+	for (i=r30_fineused ; i<r30_fineused+2 ; i++) if (!r30_fineblock[i] && !(r30_fineblock[i] = malloc (65536 + 64))) return 0;
+	return 1;
+}
+static void R30_FineReset (void)
+{
+	while (r30_numfine) r30_finelist[--r30_numfine]->fine = NULL;
+	r30_fineused = r30_fineat = 0;
+}
 static void *R30_Alloc (int size)
 {
 	void *p;
 	size = (size + 63) & ~63;
+	if (r30_force) return R30_FineAlloc (size);
 	if (size > r30_left)
 	{
 		int n = size > 65536 ? size : 65536;
@@ -138,11 +168,24 @@ static void R30_BuildLight (const msurface_t *surf, s30_t *s, int upload)
 		{
 			unsigned l = block[i] >> 8;
 			l = (r30_corner ? q30_corner : q30_light)[l > 255 ? 255 : l];
-			r30_luxels[i] = l;
 			out[x] = ((l & 0xf8) << 8) | ((l & 0xfc) << 3) | (l >> 3);
 		}
 	}
 	if (upload) OFGL_LightmapPageChanged (TEX_LIGHTMAPS + s->page, s->light_s, s->light_t, s->smax, s->tmax);
+}
+
+/* All its lights as bright as they can be: where a wall is cut must fit the
+ * light of a lamp that is off when the map starts. */
+static void R30_FullLight (const msurface_t *surf, const s30_t *s)
+{
+	int i, m, size = s->smax * s->tmax;
+	for (i=0 ; i<size ; i++)
+	{
+		int l = 0;
+		if (!surf->samples) l = 255;
+		else for (m=0 ; m<MAXLIGHTMAPS && s->styles[m] != 255 ; m++) l += surf->samples[m*size + i];
+		r30_luxels[i] = q30_corner[l > 255 ? 255 : l];
+	}
 }
 
 /* ---- sky: polygons cut to 128 units, texture coordinates per picture ---- */
@@ -283,11 +326,13 @@ static void R30_CutWall (cut30_t *c, const corner30_t *v, int n)
 		for (i=0 ; i<n ; i++) { float a = (&v[i].s)[k]; if (a < lo[k]) lo[k] = a; if (a > hi[k]) hi[k] = a; }
 	}
 	if (r30_corner && !(s->flags & S30_TURB) && n <= 36
-		&& R30_Bends (s, R30_Luxel (lo[0], f->texturemins[0], s->smax, 0), R30_Luxel (hi[0], f->texturemins[0], s->smax, 1),
-			R30_Luxel (lo[1], f->texturemins[1], s->tmax, 0), R30_Luxel (hi[1], f->texturemins[1], s->tmax, 1)))
+		&& ((r30_force && (hi[0] - lo[0] > r30_force || hi[1] - lo[1] > r30_force)) || R30_Bends (s, R30_Luxel (lo[0], f->texturemins[0], s->smax, 0), R30_Luxel (hi[0], f->texturemins[0], s->smax, 1),
+			R30_Luxel (lo[1], f->texturemins[1], s->tmax, 0), R30_Luxel (hi[1], f->texturemins[1], s->tmax, 1))))
 	{
 		k = hi[1] - lo[1] > hi[0] - lo[0];
-		if (hi[k] - lo[k] > (r30_numblocks > 240 ? 128 : r30_mincut))
+		/* A small thing such as a switch in the wall is dark at its corners
+		 * and bright inside. */
+		if (hi[k] - lo[k] > (s->smax <= 5 && s->tmax <= 5 ? 16 : r30_numblocks > 240 ? 128 : r30_mincut))
 		{	/* on the coarsest line of the texture's grid that is well inside,
 			 * so that neighbours are cut at the same places */
 			float at = 0, room = (hi[k] - lo[k]) * 0.25f;
@@ -339,6 +384,39 @@ static void R30_CutWall (cut30_t *c, const corner30_t *v, int n)
 	}
 }
 
+static void R30_BuildPolys (model_t *m, msurface_t *f, s30_t *s)
+{
+	static corner30_t v[64];
+	mtexinfo_t *ti = f->texinfo;
+	cut30_t	cut = {f, s, 1, !(s->flags & S30_TURB) && R30_AnyGlow (ti->texture)};
+	float	tw = 64, th = 64, bs = 0, bt = 0;
+	int		j;
+
+	if (!(s->flags & S30_TURB))
+	{
+		tw = R30_Tile (ti->texture->width, f->texturemins[0], f->texturemins[0] + f->extents[0], &bs);
+		th = R30_Tile (ti->texture->height, f->texturemins[1], f->texturemins[1] + f->extents[1], &bt);
+		R30_FullLight (f, s);
+	}
+	for (j=0 ; j<f->numedges && j<64 ; j++)
+	{
+		float *o = v[j].o, *p = R30_Corner (m, f, j);
+		float a = DotProduct (p, ti->vecs[0]) + ti->vecs[0][3], e = DotProduct (p, ti->vecs[1]) + ti->vecs[1][3];
+		int k;
+		VectorCopy (p, o);
+		v[j].s = a; v[j].t = e;
+		o[3] = (a - bs) / tw; o[4] = (e - bt) / th;
+		o[5] = (a - f->texturemins[0] + s->light_s*16 + 8) / 2048;
+		o[6] = (e - f->texturemins[1] + s->light_t*16 + 8) / 2048;
+		for (k=0 ; k<3 ; k++)
+		{
+			if (!j || floorf (p[k]) < s->box[k]) s->box[k] = floorf (p[k]);
+			if (!j || ceilf (p[k]) > s->box[3+k]) s->box[3+k] = ceilf (p[k]);
+		}
+	}
+	R30_CutWall (&cut, v, j);
+}
+
 static b30_t *R30_BuildBrush (model_t *m)
 {
 	b30_t	*b = R30_Alloc (sizeof(b30_t) + m->numsurfaces * sizeof(s30_t));
@@ -376,21 +454,7 @@ static b30_t *R30_BuildBrush (model_t *m)
 			if (j < 0) { page_full++; j = x = y = 0; }
 			else { s->page = j; s->light_s = x; s->light_t = y; R30_BuildLight (f, s, 0); }
 		}
-		{
-			static corner30_t v[64];
-			cut30_t cut = {f, s, 1, !(s->flags & S30_TURB) && R30_AnyGlow (ti->texture)};
-			for (j=0 ; j<n && j<64 ; j++)
-			{
-				float *o = v[j].o, *p = R30_Corner (m, f, j);
-				float a = DotProduct (p, ti->vecs[0]) + ti->vecs[0][3], e = DotProduct (p, ti->vecs[1]) + ti->vecs[1][3];
-				VectorCopy (p, o);
-				v[j].s = a; v[j].t = e;
-				o[3] = (a - bs) / tw; o[4] = (e - bt) / th;
-				o[5] = (a - f->texturemins[0] + s->light_s*16 + 8) / 2048;
-				o[6] = (e - f->texturemins[1] + s->light_t*16 + 8) / 2048;
-			}
-			R30_CutWall (&cut, v, j);
-		}
+		R30_BuildPolys (m, f, s);
 	}
 	if (page_full) Con_Printf ("os30: %d surfaces without lightmap space\n", page_full);
 	/* May what is known of a node's box be used for its surfaces? */
@@ -419,6 +483,103 @@ static void R30_Upload (int texnum, int w, int h, const byte *data, const unsign
 	glBindTexture (GL_TEXTURE_2D, texnum);
 	OFGL_TexImage8 (w, h, data, colors);
 	ofgl_store_texture = old;
+}
+
+/* ---- sprites: explosions, bubbles ---- */
+static struct { mspriteframe_t *frame; float s, t; } r30_sprites[TEX_PARTICLE - TEX_SPRITES];
+static int r30_numsprites;
+static int R30_SpriteTexture (mspriteframe_t *f)
+{
+	unsigned colors[256];
+	int i, y, w = 1, h = 1;
+	byte *d;
+	for (i=0 ; i<r30_numsprites ; i++) if (r30_sprites[i].frame == f) return i;
+	if (i == TEX_PARTICLE - TEX_SPRITES) return 0;
+	while (w < f->width) w <<= 1;
+	while (h < f->height) h <<= 1;
+	d = malloc (w * h);
+	memset (d, 255, w * h);
+	for (y=0 ; y<f->height ; y++) memcpy (d + y*w, f->pixels + y*f->width, f->width);
+	memcpy (colors, q30_colors, sizeof(colors)); colors[255] = 0;
+	R30_Upload (TEX_SPRITES + i, w, h, d, colors, 2);
+	free (d);
+	r30_sprites[i].frame = f; r30_sprites[i].s = (float)f->width / w; r30_sprites[i].t = (float)f->height / h;
+	r30_numsprites++;
+	return i;
+}
+static void R30_UploadSprites (void)
+{
+	int i, j, k;
+	model_t *m;
+	r30_numsprites = 0;
+	for (i=1 ; i<MAX_MODELS && (m = cl.model_precache[i]) ; i++)
+	{
+		msprite_t *p = m->cache.data;
+		if (m->type != mod_sprite || !p) continue;
+		for (j=0 ; j<p->numframes ; j++)
+		{
+			mspritegroup_t *g = (mspritegroup_t *)p->frames[j].frameptr;
+			if (p->frames[j].type == SPR_SINGLE) R30_SpriteTexture (p->frames[j].frameptr);
+			else for (k=0 ; k<g->numframes ; k++) R30_SpriteTexture (g->frames[k]);
+		}
+	}
+}
+/* Its picture of now, and where the sides lie from its middle. */
+static mspriteframe_t *R30_Sprite (entity_t *e, vec3_t right, vec3_t up)
+{
+	msprite_t	*p = e->model->cache.data;
+	int			i, frame = e->frame;
+	vec3_t		fw;
+	float		a;
+
+	if (!p) return NULL;
+	if (frame < 0 || frame >= p->numframes) frame = 0;
+	VectorCopy (vright, right); VectorCopy (vup, up);
+	if (p->type == SPR_ORIENTED) AngleVectors (e->angles, fw, right, up);
+	else if (p->type == SPR_FACING_UPRIGHT || p->type == SPR_VP_PARALLEL_UPRIGHT)
+	{
+		vec3_t d;
+		if (p->type == SPR_FACING_UPRIGHT) { VectorSubtract (e->origin, r_origin, d); } else VectorCopy (vpn, d);
+		up[0] = up[1] = 0; up[2] = 1;
+		right[0] = d[1]; right[1] = -d[0]; right[2] = 0;
+		VectorNormalize (right);
+	}
+	else if (p->type == SPR_VP_PARALLEL_ORIENTED)
+	{
+		float sr = sinf (e->angles[2] * (M_PI/180)), cr = cosf (e->angles[2] * (M_PI/180));
+		for (i=0 ; i<3 ; i++) { right[i] = vright[i]*cr + vup[i]*sr; up[i] = vup[i]*cr - vright[i]*sr; }
+	}
+	if (p->frames[frame].type == SPR_SINGLE) return p->frames[frame].frameptr;
+	else
+	{
+		mspritegroup_t *g = (mspritegroup_t *)p->frames[frame].frameptr;
+		float full = g->intervals[g->numframes-1];
+		a = cl.time + e->syncbase; a -= (int)(a / full) * full;
+		for (i=0 ; i<g->numframes-1 ; i++) if (g->intervals[i] > a) break;
+		return g->frames[i];
+	}
+}
+static void R30_DrawSprite (entity_t *e)
+{
+	static float xyz[4][3], st[4][2];
+	static const unsigned short idx[6] = {0, 1, 2, 0, 2, 3};
+	vec3_t	right, up;
+	int		i, k, n;
+	mspriteframe_t *f = R30_Sprite (e, right, up);
+
+	if (!f) return;
+	n = R30_SpriteTexture (f);
+	for (i=0 ; i<4 ; i++)
+	{
+		float x = i == 0 || i == 3 ? f->left : f->right, y = i < 2 ? f->up : f->down;
+		for (k=0 ; k<3 ; k++) xyz[i][k] = e->origin[k] + right[k]*x + up[k]*y;
+		st[i][0] = i == 0 || i == 3 ? 0 : r30_sprites[n].s; st[i][1] = i < 2 ? 0 : r30_sprites[n].t;
+	}
+	glBindTexture (GL_TEXTURE_2D, TEX_SPRITES + n);
+	glVertexPointer (3, GL_FLOAT, 0, xyz); glTexCoordPointer (2, GL_FLOAT, 0, st);
+	glEnable (GL_ALPHA_TEST); glDisable (GL_CULL_FACE);
+	glDrawElements (GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, idx);
+	glDisable (GL_ALPHA_TEST); glEnable (GL_CULL_FACE);
 }
 
 /* ---- models ---- */
@@ -503,10 +664,61 @@ static a30_t *R30_Alias (model_t *mod)
 }
 
 /* ---- map textures ---- */
+/* A liquid moves as in the software renderer: every texel comes from where two
+ * waves put it. 32 pictures, 10 a second; the waves are 64 texels long instead
+ * of 128, so that a picture is as large as the texture. */
+static unsigned short r30_turb[MAX_TEX30];
+static void R30_UploadTurb (int tex, const byte *src)
+{
+	static byte d[64*64];
+	int i, u, v, wave[64];
+	for (i=0 ; i<64 ; i++) wave[i] = lrintf (5 * sinf (i * (float)(M_PI/32)) + 64);
+	for (i=0 ; i<32 ; i++)
+	{
+		for (v=0 ; v<64 ; v++)
+			for (u=0 ; u<64 ; u++)
+				d[v*64+u] = src[((v + wave[(u + i*2) & 63]) & 63) * 64 + ((u + wave[(v + i*2) & 63]) & 63)];
+		R30_Upload (tex + i, 64, 64, d, q30_colors, 2);
+	}
+}
+static inline int R30_TexOf (int tex)
+{
+	return r30_turb[tex] ? r30_turb[tex] + ((int)(cl.time*10) & 31) : tex + 1;
+}
+static void R30_UploadParticle (void)
+{
+	static const byte dot[16][16] = {
+		{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		{0, 0, 1, 2, 3, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0},
+		{0, 1, 3, 3, 3, 3, 3, 3, 1, 0, 0, 0, 0, 0, 0, 0},
+		{0, 2, 3, 3, 3, 3, 3, 3, 2, 0, 0, 0, 0, 0, 0, 0},
+		{0, 3, 3, 3, 3, 3, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0},
+		{0, 3, 3, 3, 3, 3, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0},
+		{0, 2, 3, 3, 3, 3, 3, 3, 2, 0, 0, 0, 0, 0, 0, 0},
+		{0, 1, 3, 3, 3, 3, 3, 3, 1, 0, 0, 0, 0, 0, 0, 0},
+		{0, 0, 1, 2, 3, 3, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0},
+		{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+	};
+	static const unsigned colors[4] = {0, 0, ~0u, ~0u};
+	unsigned all[256] = {0};
+	memcpy (all, colors, sizeof(colors));
+	R30_Upload (TEX_PARTICLE, 16, 16, dot[0], all, 2);
+}
+
 static void R30_UploadTextures (void)
 {
-	int i, j, glows = 0;
+	int i, j, glows = 0, numturb = 0;
 	byte *sky;
+
+	memset (r30_turb, 0, sizeof(r30_turb));
+	R30_UploadSprites ();
+	R30_UploadParticle ();
 
 	memset (r30_glows, 0, sizeof(r30_glows));
 	/* animated textures that no surface names itself */
@@ -521,14 +733,14 @@ static void R30_UploadTextures (void)
 		texture_t *a = r30_tex[i];
 		byte *src = (byte *)a + a->offsets[0];
 		if (!Q_strncmp (a->name, "sky", 3) && a->width == 256)
-		{	/* both layers in one picture */
+		{	/* the layer behind, and the one in front with holes */
+			unsigned colors[256];
 			sky = malloc (128*128);
-			for (j=0 ; j<128*128 ; j++)
-			{
-				byte f = src[(j>>7)*256 + (j&127)];
-				sky[j] = f ? f : src[(j>>7)*256 + (j&127) + 128];
-			}
+			for (j=0 ; j<128*128 ; j++) sky[j] = src[(j>>7)*256 + (j&127) + 128];
 			R30_Upload (i + 1, 128, 128, sky, q30_colors, 2);
+			for (j=0 ; j<128*128 ; j++) sky[j] = src[(j>>7)*256 + (j&127)];
+			memcpy (colors, q30_colors, sizeof(colors)); colors[0] = 0;
+			R30_Upload (TEX_SKYFRONT, 128, 128, sky, colors, 2);
 			free (sky);
 		}
 		else
@@ -545,6 +757,7 @@ static void R30_UploadTextures (void)
 			r30_glows[i] = a->name[0] != '*' && R30_Glow (src, w * h);
 			if (r30_glows[i]) R30_Upload (TEX_GLOW + i, w, h, src, q30_glow, 2), glows++;
 			free (tile);
+			if (a->name[0] == '*' && w == 64 && h == 64 && numturb < MAX_TURB) R30_UploadTurb (r30_turb[i] = TEX_TURB + 32 * numturb++, src);
 		}
 	}
 }
@@ -583,6 +796,8 @@ void R_NewMap (void)
 	OFGL_WorldStorageRelease ();
 	for (i=0 ; i<r30_numblocks ; i++) free (r30_blocks[i]);
 	r30_numblocks = r30_left = 0;
+	r30_numfine = 0; R30_FineReset ();
+	for (i=0 ; i<FINE_BLOCKS ; i++) { free (r30_fineblock[i]); r30_fineblock[i] = NULL; }
 	for (i=1 ; i<=r30_numtex ; i++) { t = i; glDeleteTextures (1, &t); }
 	r30_numtex = r30_numpages = r30_numskyv = r30_numskyp = 0;
 	memset (r30_height, 0, sizeof(r30_height));
@@ -610,6 +825,7 @@ void R_NewMap (void)
 	for (i=0 ; i<w->nummarksurfaces ; i++) r30_marksurf[i] = w->marksurfaces[i] - w->surfaces;
 	r30_mark = 0;
 	{ extern int hunk_low_used, hunk_high_used; Con_Printf ("os30: hunk %d KB used\n", (hunk_low_used + hunk_high_used) >> 10); }
+	{ extern unsigned OFQ2_TexRoom (void); Con_Printf ("os30: %u KB texture memory free\n", OFQ2_TexRoom () >> 10); }
 	Con_Printf ("os30: %d textures, %d lightmap pages, %d KB of polygons, %d sky corners, %d wall pieces of %d\n", r30_numtex, r30_numpages, r30_numblocks * 64, r30_numskyv, r30_pieces, w->numsurfaces);
 }
 
@@ -708,11 +924,112 @@ static inline void R30_AddOrder (s30_t *s, unsigned inside)
 			r30_ordertex[r30_numorder++] = TEX_GLOW + tex;
 		}
 		r30_order[r30_numorder] = (ofgl_world_poly_t *)((uintptr_t)s->poly | inside);
-		r30_ordertex[r30_numorder++] = tex + 1;
+		r30_ordertex[r30_numorder++] = R30_TexOf (tex);
 	}
 }
 static s30_t *r30_skysurfs[1024];
 static msurface_t *r30_skyface[1024];
+/* ---- dynamic lights ---- */
+static struct { vec3_t origin; float radius, minlight; } r30_lights[MAX_DLIGHTS];
+static int		r30_numlights, r30_lightnumber[MAX_DLIGHTS], r30_finebudget;
+static model_t	*r30_model;		/* whose surfaces are added; its place is in r30_lights */
+static void R30_FindLights (void)
+{
+	int i;
+	r30_numlights = 0;
+	if (!r_dynamic.value || !r30_corner || r_fullbright.value) return;
+	for (i=0 ; i<MAX_DLIGHTS ; i++)
+	{
+		dlight_t *l = &cl_dlights[i];
+		if (l->die < cl.time || l->radius <= 0) continue;
+		VectorCopy (l->origin, r30_lights[r30_numlights].origin);
+		r30_lights[r30_numlights].radius = l->radius; r30_lights[r30_numlights].minlight = l->minlight;
+		r30_lightnumber[r30_numlights++] = i;
+	}
+}
+static float	r30_lightbox[6];	/* around all of them */
+static void R30_MoveLights (const vec3_t by)
+{
+	int i, k;
+	for (k=0 ; k<3 ; k++)
+	{
+		r30_lightbox[k] = 1e9; r30_lightbox[3+k] = -1e9;
+		for (i=0 ; i<r30_numlights ; i++)
+		{
+			float o = cl_dlights[r30_lightnumber[i]].origin[k] - by[k], q = r30_lights[i].radius;
+			if (o - q < r30_lightbox[k]) r30_lightbox[k] = o - q;
+			if (o + q > r30_lightbox[3+k]) r30_lightbox[3+k] = o + q;
+		}
+	}
+	for (i=0 ; i<r30_numlights ; i++) for (k=0 ; k<3 ; k++) r30_lights[i].origin[k] = cl_dlights[r30_lightnumber[i]].origin[k] - by[k];
+}
+/* The surface with the light of now; its pieces to draw. */
+static s30_t *R30_Dynamic (msurface_t *f, s30_t *s)
+{
+	int			i, k, m, n, num = 0, near[MAX_DLIGHTS], size = s->smax * s->tmax;
+	s30_t		*p;
+	unsigned	amb = r_refdef.ambientlight << 8;
+
+	for (i=0 ; i<r30_numlights ; i++)
+	{
+		float d = 0, r = r30_lights[i].radius - (r30_lights[i].minlight > 12 ? r30_lights[i].minlight : 12);
+		for (k=0 ; k<3 ; k++)
+		{
+			float o = r30_lights[i].origin[k], a = s->box[k] - o, b = o - s->box[3+k];
+			if (a < b) a = b;
+			if (a > 0) d += a*a;
+		}
+		if (r > 0 && d < r*r) near[num++] = i;
+	}
+	if (!num)
+	{
+		if (s->lit) { s->lit = 0; R30_BuildLight (f, s, 1); }
+		return s;
+	}
+	if (!s->fine && r30_finebudget > 0 && (f->extents[0] > 64 || f->extents[1] > 64) && R30_FineRoom ())
+	{
+		int pieces = r30_pieces;
+		r30_finebudget--;
+		r30_force = 64;
+		p = R30_Alloc (sizeof(s30_t));
+		*p = *s; p->poly = p->glow = NULL; p->more = NULL;
+		R30_BuildPolys (r30_model, f, p);
+		r30_force = 0; r30_pieces = pieces;
+		s->fine = p; r30_finelist[r30_numfine++] = s;
+	}
+	/* The light of a surface changes 30 times a second. */
+	else if (s->lit && ((r_framecount + (f - cl.worldmodel->surfaces)) & 1)) return s->fine ? s->fine : s;
+	s->lit = 1;
+	if (!cl.worldmodel->lightdata) amb = 255 << 8;
+	for (p = s->fine ? s->fine : s ; p ; p = p->more)
+	{
+		const float		*v;
+		const uint16_t	*at;
+		uint16_t		rgb[32];
+		if (!p->poly) continue;
+		v = OFGL_WorldPolyVerts (p->poly); at = OFGL_WorldPolyLuxels (p->poly, &n);
+		for (i=0 ; i<n ; i++, v += 7)
+		{
+			int			x = (at[i] & 127) - s->light_s, y = (at[i] >> 7) - s->light_t, l;
+			unsigned	sum = amb;
+			if (x < 0) x = 0; else if (x >= s->smax) x = s->smax - 1;
+			if (y < 0) y = 0; else if (y >= s->tmax) y = s->tmax - 1;
+			if (f->samples) for (m=0 ; m<MAXLIGHTMAPS && s->styles[m] != 255 ; m++) sum += f->samples[m*size + y*s->smax + x] * d_lightstylevalue[s->styles[m]];
+			l = sum >> 8;
+			for (k=0 ; k<num ; k++)
+			{
+				float a = v[0] - r30_lights[near[k]].origin[0], b = v[1] - r30_lights[near[k]].origin[1], c = v[2] - r30_lights[near[k]].origin[2];
+				float add = r30_lights[near[k]].radius - __builtin_sqrtf (a*a + b*b + c*c);
+				if (add > r30_lights[near[k]].minlight) l += (int)add;
+			}
+			l = q30_corner[l > 255 ? 255 : l];
+			rgb[i] = ((l & 0xf8) << 8) | ((l & 0xfc) << 3) | (l >> 3);
+		}
+		OFGL_SetWorldPolyLight (p->poly, TEX_LIGHTMAPS + s->page, rgb);
+	}
+	return s->fine ? s->fine : s;
+}
+
 static inline void R30_AddSurface (msurface_t *f, s30_t *s, unsigned inside)
 {
 	if (s->flags & S30_SKY)
@@ -731,6 +1048,8 @@ static inline void R30_AddSurface (msurface_t *f, s30_t *s, unsigned inside)
 		int m;
 		for (m=0 ; m<MAXLIGHTMAPS && s->styles[m] != 255 ; m++)
 			if (s->cached[m] != d_lightstylevalue[s->styles[m]]) { R30_BuildLight (f, s, 1); break; }
+		if (s->lit || (r30_numlights && s->box[0] < r30_lightbox[3] && s->box[3] > r30_lightbox[0] && s->box[1] < r30_lightbox[4]
+			&& s->box[4] > r30_lightbox[1] && s->box[2] < r30_lightbox[5] && s->box[5] > r30_lightbox[2])) s = R30_Dynamic (f, s);
 	}
 	if (r30_ordering) { R30_AddOrder (s, inside); return; }
 	R30_Add (s->tex, s->poly, inside);
@@ -824,7 +1143,7 @@ static void R30_Flush (int alternate)
 		if (r30_glows[now]) glow = 1; else r30_first[tex] = 0;
 		want = r30_tex[now]->name[0] != '*';
 		if (want != lit) R30_Lightmaps (lit = want);
-		glBindTexture (GL_TEXTURE_2D, now + 1);
+		glBindTexture (GL_TEXTURE_2D, R30_TexOf (now));
 		OFGL_DrawWorldPolys (batch, n);
 	}
 	if (lit) R30_Lightmaps (0);
@@ -891,6 +1210,8 @@ static void R30_DrawBrush (entity_t *e)
 		AngleVectors (e->angles, fw, rt, up);
 		org[0] = DotProduct (t, fw); org[1] = -DotProduct (t, rt); org[2] = DotProduct (t, up);
 	}
+	if (r30_numlights) R30_MoveLights (e->origin);
+	r30_model = m;
 	k = m->firstmodelsurface;
 	for (i=0, f = b->surfaces + k, s = b->s + k ; i<m->nummodelsurfaces ; i++, f++, s++)
 	{
@@ -984,7 +1305,17 @@ static int R30_Tested (entity_t *e, int front)
 	{
 		VectorCopy (e->model->mins, mins); VectorCopy (e->model->maxs, maxs);
 	}
-	else return 1;
+	else
+	{
+		mspriteframe_t *f = R30_Sprite (e, half[0], half[1]);
+		if (!f) return 1;
+		for (k=0 ; k<3 ; k++)
+		{
+			center[k] = e->origin[k] + half[0][k] * (f->left + f->right) * 0.5f + half[1][k] * (f->up + f->down) * 0.5f;
+			half[0][k] *= (f->right - f->left) * 0.5f; half[1][k] *= (f->up - f->down) * 0.5f;
+		}
+		return OFGL_TestedBox (center, (const float (*)[3])half, 2, 0.25f, 0);
+	}
 	AngleVectors (angles, axis[0], axis[1], axis[2]);
 	VectorInverse (axis[1]);
 	VectorCopy (e->origin, center);
@@ -1002,7 +1333,28 @@ static int R30_WeaponShown (void)
 	return r_drawentities.value && r_drawviewmodel.value && scr_fov.value <= 90 && !(cl.items & IT_INVISIBILITY)
 		&& cl.stats[STAT_HEALTH] > 0 && cl.viewent.model;
 }
-static void R30_DrawSky (int from, int to);
+/* ---- particles ---- */
+part30_t r30_parts[MAX_PARTS30];
+int r30_numparts;
+static int r30_partstested;
+void D_StartParticles (void) { r30_numparts = 0; }
+void D_EndParticles (void) {}
+static void R30_DrawParticles (void)
+{
+	static byte same[256];
+	vec3_t up, right;
+	int i;
+	if (!r30_numparts) return;
+	if (!same[255]) for (i=0 ; i<256 ; i++) same[i] = i;
+	VectorScale (vup, 1.5f, up); VectorScale (vright, 1.5f, right);
+	glBindTexture (GL_TEXTURE_2D, TEX_PARTICLE);
+	glDepthMask (GL_FALSE); glEnable (GL_BLEND); glTexEnvi (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	OFGL_DrawParticleBillboards (r30_parts[0].org, &r30_parts[0].color, &r30_parts[0].alpha, sizeof(r30_parts[0]),
+		r30_numparts, up, right, r_origin, vpn, q30_colors, same, r30_partstested);
+	glTexEnvi (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE); glDisable (GL_BLEND); glDepthMask (GL_TRUE);
+}
+
+static void R30_DrawSky (int from, int to, int front);
 static int R30_WorldFarToNear (void)
 {
 	static ofgl_world_poly_t *batch[MAX_DRAW30];
@@ -1035,6 +1387,11 @@ static int R30_WorldFarToNear (void)
 		for (i=0 ; i<cl_numvisedicts ; i++)
 			r30_hidden[i] = cl_visedicts[i] == &cl_entities[cl.viewentity] || R30_Tested (cl_visedicts[i], 0);
 	if (R30_WeaponShown ()) R30_Tested (&cl.viewent, 1);
+	if (r30_numparts)
+	{
+		i = OFGL_TestedParticles (r30_parts[0].org, sizeof(r30_parts[0]), r30_numparts, OFGL_FarToNear () == 2);
+		if (i >= 0) { r30_numparts = i; r30_partstested = 1; }
+	}
 	OFGL_TestedEnd (0);
 
 	OFGL_StrictDepth (true);
@@ -1045,7 +1402,9 @@ static int R30_WorldFarToNear (void)
 			int last = r30_ordertex[i], need = 0;
 			for (k = last + 1 ; i >= 0 && !r30_order[i] ; i--) { last = r30_ordertex[i]; need |= OFGL_TestedNeeds (i) != OFGL_DEPTH_NONE; }
 			OFGL_SolidDepth (need ? OFGL_DEPTH_WRITE : OFGL_DEPTH_NONE);
-			R30_DrawSky (last, k);
+			R30_DrawSky (last, k, 0);
+			OFGL_SolidDepth (OFGL_DEPTH_NONE);
+			R30_DrawSky (last, k, 1);
 			continue;
 		}
 		for (n = 0 ; i >= 0 && r30_order[i] ; i--) { batch[n] = r30_order[i]; textures[n++] = r30_ordertex[i]; }
@@ -1079,6 +1438,17 @@ static void R30_DrawAlias (entity_t *e, int minlight)
 
 	amb = shade = R_LightPoint (e->origin);
 	if (amb < minlight) amb = shade = minlight;
+	if (r_dynamic.value)
+		for (i=0 ; i<MAX_DLIGHTS ; i++)
+		{
+			dlight_t *l = &cl_dlights[i];
+			vec3_t d;
+			float r = l->radius, q;
+			if (l->die < cl.time || r <= 0) continue;
+			VectorSubtract (e->origin, l->origin, d);
+			q = DotProduct (d, d);
+			if (q < r*r) amb += (int)(r - __builtin_sqrtf (q));
+		}
 	if (amb > 128) amb = 128;
 	if (amb + shade > 192) shade = 192 - amb;
 	if (amb < 5) amb = 5;
@@ -1111,14 +1481,14 @@ static void R30_DrawAlias (entity_t *e, int minlight)
 	glPopMatrix ();
 }
 
-static void R30_DrawSky (int from, int to)
+static void R30_DrawSky (int from, int to, int front)
 {
 	static unsigned short idx[MAX_SKYV * 3];
 	int i, k, j, n = 0;
 	float scroll;
 
 	if (from >= to) return;
-	scroll = cl.time * 8; scroll -= (int)scroll & ~127;
+	scroll = cl.time * (front ? 16 : 8); scroll -= (int)scroll & ~127;
 	for (i=from ; i<to ; i++)
 		for (k = r30_skysurfs[i]->sky ; k ; k = r30_skyp[k-1].next)
 		{
@@ -1134,13 +1504,15 @@ static void R30_DrawSky (int from, int to)
 				if (j >= 2) { idx[n++] = p->first; idx[n++] = p->first+j-1; idx[n++] = p->first+j; }
 			}
 		}
-	glBindTexture (GL_TEXTURE_2D, r30_skysurfs[from]->tex + 1);
+	glBindTexture (GL_TEXTURE_2D, front ? TEX_SKYFRONT : r30_skysurfs[from]->tex + 1);
+	if (front) glEnable (GL_ALPHA_TEST);
 	glDisableClientState (GL_COLOR_ARRAY);
 	glVertexPointer (3, GL_FLOAT, 0, r30_skyv);
 	glTexCoordPointer (2, GL_FLOAT, 0, r30_skyst);
 	OFGL_SetWorldDraw (1);
 	glDrawElements (GL_TRIANGLES, n, GL_UNSIGNED_SHORT, idx);
 	OFGL_SetWorldDraw (0);
+	glDisable (GL_ALPHA_TEST);
 }
 
 /* ---- one picture ---- */
@@ -1215,6 +1587,12 @@ void R_RenderView (void)
 
 	/* The walk also names the static models in view, so it comes first; its
 	 * draws wait until the models are done. */
+	r30_numparts = r30_partstested = 0;
+	if (r_drawparticles.value) R_DrawParticles ();
+	if (r30_fineused >= FINE_BLOCKS - 2 || r30_numfine == MAX_FINE) { OFGL_WorldStorageRelease (); R30_FineReset (); }
+	r30_finebudget = 24; r30_model = cl.worldmodel;
+	R30_FindLights ();
+	R30_MoveLights (vec3_origin);
 	r30_skyfirst = r30_numorder = 0;
 	r30_ordering = r30_corner && r_drawworld.value && OFGL_FarToNear ();
 	R30_Walk (cl.worldmodel->nodes, 15);
@@ -1258,6 +1636,9 @@ void R_RenderView (void)
 			}
 			glTexEnvi (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
 			glDisableClientState (GL_COLOR_ARRAY);
+			for (i=0 ; i<cl_numvisedicts ; i++)
+				if (!r30_hidden[i] && cl_visedicts[i]->model->type == mod_sprite) R30_DrawSprite (cl_visedicts[i]);
+			glVertexPointer (3, GL_FLOAT, 0, r30_skyv);
 			glTexCoordPointer (2, GL_FLOAT, 0, r30_skyst);
 		}
 		r30_skyfirst = skies; r30_numused = numused;
@@ -1268,10 +1649,12 @@ void R_RenderView (void)
 	{
 		OFGL_StrictDepth (true);
 		R30_Flush (0);
-		R30_DrawSky (0, r30_skyfirst);
+		R30_DrawSky (0, r30_skyfirst, 0);
 		OFGL_StrictDepth (false);
+		R30_DrawSky (0, r30_skyfirst, 1);
 	}
 	else { for (i=0 ; i<r30_numused ; i++) r30_first[r30_used[i]] = 0; r30_numused = 0; }
+	R30_DrawParticles ();
 	OFGL_SetPolyBlend (NULL);
 	r30_numdraws = 0;
 }
@@ -1300,9 +1683,6 @@ void R_Init (void)
 }
 void R_InitSky (texture_t *t) {}
 void D_FlushCaches (void) {}
-void D_StartParticles (void) {}
-void D_EndParticles (void) {}
-void D_DrawParticle (particle_t *p) {}
 void D_EnableBackBufferAccess (void) {}
 void D_DisableBackBufferAccess (void) {}
 void D_BeginDirectRect (int x, int y, byte *p, int w, int h) {}
