@@ -1,12 +1,13 @@
 # Quake for Analogue Pocket
 
-A native port of id Software's **Quake** (1996) for the [Analogue Pocket](https://www.analogue.co/pocket), running as an openFPGA core. The engine is the original GPL Quake source, ported to the openfpgaOS runtime: game logic and the classic software renderer run on a VexiiRiscv RISC-V soft-CPU @ 100 MHz, with perspective-correct span rasterization, z-buffering and audio mixing offloaded to FPGA hardware.
+A native port of id Software's **Quake** (1996) for the [Analogue Pocket](https://www.analogue.co/pocket), running as an openFPGA core. The engine is the original GPL Quake source, ported to the openfpgaOS runtime: the game logic runs on a VexiiRiscv RISC-V soft-CPU @ 95 MHz, and the GPU of the os30 core draws the picture, in 320x240 or 640x480.
 
 - Full campaign, both official mission packs, and the X-Men: Ravages of Apocalypse total conversion
+- 320x240 or 640x480, chosen in the Options menu
 - Original CD soundtrack, streamed from disc rips and mixed in hardware
 - 10 save slots and per-game settings, persisted to the SD card
 - Twin-stick controls on analog controllers, classic d-pad scheme on the handheld
-- Analogizer support: analog video out (RGBS/RGsB/YPbPr/Y·C) and SNAC controllers (NES, SNES, PC Engine, PSX, DB15)
+- Analogizer support: VGA picture and one PlayStation pad or a PS/2 keyboard and mouse
 
 Game data (`.pak` files) is **not** included. Use the data from your own copy of Quake — the shareware episode is freely distributable if you don't own the full game.
 
@@ -39,7 +40,7 @@ Each re-release folder holds one self-contained `pak0.pak`, so no `PAK1.PAK` is 
 
 Dimension of the Past ships as **BSP2** maps — the 32-bit brush format with wider node, leaf, clipnode, face and edge records — which the engine now loads alongside classic BSP version 29.
 
-The rest of that folder has no library entry. `rerelease/ctf/` (Threewave CTF) is deathmatch-only and this build has no networking. `mg1` (Dimension of the Machine) and `mg3` are BSP2 too, but out of reach on the hardware: their maps run 16–35 MB each against a 24 MB engine heap.
+The rest of that folder has no library entry. `rerelease/ctf/` (Threewave CTF) is deathmatch-only. `mg1` (Dimension of the Machine) and `mg3` are BSP2 too, but out of reach on the hardware: their maps run 16–35 MB each against a 24 MB engine heap.
 
 ## Adding the soundtrack
 
@@ -68,8 +69,10 @@ Music is optional — the game runs silently without the `cd/` directory — and
 
 ## Saves and settings
 
-- **10 save slots** per game, stored as `s0.sav` … `s9.sav` in `Assets/quake/common/` — saved through the normal Quake menu.
+- **10 save slots** per game, stored as `s0.sav` … `s9.sav` in `Saves/quake/common/` — saved through the normal Quake menu.
 - Settings are persisted per game (`quake.cfg`, `shareware.cfg`, `hipnotic.cfg`, `rogue.cfg`, `xmen.cfg`).
+- Settings are written when you leave the Options menu.
+- **Options → Resolution** switches between 320x240 (faster) and 640x480 (sharper), also during a game.
 - Advanced launch options live in the matching `.ini` (e.g. `quake.ini`) — command-line arguments, config name, and the UART render trace (`HOST_SPEEDS=1`) for debugging.
 
 ## Controls
@@ -141,19 +144,13 @@ connected at the same time, it needs our own firmware, *pocketlink*: see the
 
 ## Analogizer
 
-The core supports the [Analogizer](https://github.com/RndMnkIII/Analogizer) adapter for analog video output and original controllers. Everything is configured from the Pocket menu under **Core Settings → Interact**:
+The core supports the [Analogizer](https://github.com/RndMnkIII/Analogizer) adapter. Everything is configured from the Pocket menu under **Core Settings → Interact**:
 
-- **Enable Analogizer** — Off / On
-- **Analogizer Video Out** — RGBS, RGsB, YPbPr, Y/C NTSC, Y/C PAL, and RGBHV scanline modes (0 %, 50 %, HQ2x)
-- **Video H / V Offset** — picture centering for your display
-- **SNAC Adapter** — None, DB15 (+Fast), NES, SNES (+ A,B↔X,Y swap), PCE 2-button / 6-button / Multitap, PSX (+Fast / Analog / Analog Fast)
-- **SNAC Controller Assignment** — SNAC→P1, SNAC→P2, or both
+- **Enable Analogizer** — Off / On, for a VGA picture
+- **SNAC Adapter** — None, PSX, PSX Fast, PS/2 Keyboard+Mouse
+- **SNAC Controller Assignment** — SNAC→P1 or SNAC→P2
 
-Notes:
-
-- Digital SNAC pads (NES/SNES/PCE/DB15) use the d-pad control scheme; analog axes are automatically ignored for them, so there is no stick drift.
-- **PSX Analog** (and Analog Fast) gives full twin-stick controls on a DualShock.
-- Settings persist across sessions.
+Settings persist across sessions. RGBS, RGsB, YPbPr and Y/C video and the picture offsets need Quake 1.2.0 or older.
 
 ## Building from source
 
@@ -166,7 +163,7 @@ make copy       # copy onto a mounted Pocket SD card
 make package    # create releases/quake-vX.Y.Z.zip
 ```
 
-The engine sources live in `src/quake/engine/` — stock id Software files plus the openfpgaOS drivers (`sys_of.c`, `vid_of.c`, `snd_of.c`, `cd_of.c`, `in_of.c`). The renderer keeps Quake's edge/span pipeline on the CPU and submits perspective-correct textured spans, z-writes, blits and fills to the FPGA GPU; alias models, sprites and particles draw CPU-side into an uncached framebuffer alias.
+The engine sources live in `src/quake/engine/` — stock id Software files plus the openfpgaOS drivers (`sys_of.c`, `vid_of.c`, `snd_of.c`, `cd_of.c`, `in_of.c`). The renderer of the Pocket version is in `src/quake/os30/`: the GPU of the core draws walls, models, sprites, particles and the 2D pictures. MiSTer builds (`TARGET=mister`) keep Quake's software renderer in `engine/`.
 
 ## Acknowledgements
 

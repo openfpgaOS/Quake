@@ -26,8 +26,13 @@ RUNTIME   = $(ROOT)/runtime
 # alongside the Makefile (PAKs etc. are usually user-supplied).
 GAME_ASSETS = $(wildcard *.wad *.pak *.dat *.png)
 
+# The Pocket draws with the GPU of the os30 core (os30/), the MiSTer core has the software renderer.
 SOFT        = $(wildcard engine/d_*.c) $(filter-out engine/r_efrag.c engine/r_light.c engine/r_part.c,$(wildcard engine/r_*.c)) engine/vid_of.c engine/draw.c engine/pgo_train.c
+ifeq ($(TARGET),mister)
+SRCS        = $(filter-out $(if $(filter 1,$(PGO_TRAIN)),,engine/pgo_train.c),$(wildcard engine/*.c))
+else
 SRCS        = $(filter-out $(SOFT),$(wildcard engine/*.c)) $(wildcard os30/*.c)
+endif
 SRCS_CXX    =
 
 # Engine was written in the 90s — relax the warning diet so vanilla
@@ -36,6 +41,9 @@ SRCS_CXX    =
 # already tolerated.
 CFLAGS  = -Iengine
 CFLAGS += -std=gnu11 -fcommon -DQUAKE_OPENFPGA=1
+ifneq ($(TARGET),mister)
+CFLAGS += -DQUAKE_OS30=1
+endif
 CFLAGS += -Wno-unused-parameter -Wno-unused-variable -Wno-unused-function
 CFLAGS += -Wno-missing-field-initializers -Wno-sign-compare
 CFLAGS += -Wno-implicit-function-declaration -Wno-pointer-sign

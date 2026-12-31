@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "net_udp.h"
 
+static qboolean	settings_changed;	// write them when the player leaves the menu
 void (*vid_menudrawfn)(void);
 void (*vid_menukeyfn)(int key);
 
@@ -834,6 +835,7 @@ forward:
 			goto forward;
 
 		// setup_cursor == 4 (OK)
+		settings_changed = true;
 		if (Q_strcmp(cl_name.string, setup_myname) != 0)
 			Cbuf_AddText ( va ("name \"%s\"\n", setup_myname) );
 		if (Q_strcmp(hostname.string, setup_hostname) != 0)
@@ -1086,6 +1088,8 @@ again:
 
 int		options_cursor;
 extern cvar_t	r_dynamic, r_drawparticles;
+int		VID_480p (void);
+void	VID_Set480p (int on);
 
 void M_Menu_Options_f (void)
 {
@@ -1106,6 +1110,7 @@ void M_Menu_Options_f (void)
 void M_AdjustSliders (int dir)
 {
 	S_LocalSound ("misc/menu3.wav");
+	settings_changed = true;
 
 	switch (options_cursor)
 	{
@@ -1180,6 +1185,12 @@ void M_AdjustSliders (int dir)
 		break;
 
 #ifndef _WIN32
+#ifdef QUAKE_OS30
+	case 12:	// picture size
+		VID_Set480p (!VID_480p ());
+		break;
+#endif
+
 	case 13:	// game logic at 30 steps per second
 		Cvar_SetValue ("sv_tickrate", sv_tickrate.value ? 0 : 30);
 		break;
@@ -1276,8 +1287,10 @@ void M_Options_Draw (void)
 	M_Print (16, 120, "            Lookstrafe");
 	M_DrawCheckbox (220, 120, lookstrafe.value);
 
-	if (vid_menudrawfn)
-		M_Print (16, 128, "         Video Options");
+#ifdef QUAKE_OS30
+	M_Print (16, 128, "            Resolution");
+	M_Print (220, 128, VID_480p () ? "640x480" : "320x240");
+#endif
 
 #ifndef _WIN32
 	M_Print (16, 136, "         30 Hz Physics");
@@ -1324,9 +1337,7 @@ void M_Options_Key (int k)
 			break;
 		case 2:
 			Cbuf_AddText ("exec default.cfg\n");
-			break;
-		case 12:
-			M_Menu_Video_f ();
+			settings_changed = true;
 			break;
 		default:
 			M_AdjustSliders (1);
@@ -1357,13 +1368,10 @@ void M_Options_Key (int k)
 		break;
 	}
 
-	if (options_cursor == 12 && vid_menudrawfn == NULL)
-	{
-		if (k == K_UPARROW)
-			options_cursor = 11;
-		else
-			options_cursor = OPTIONS_ITEMS > 13 ? 13 : 0;
-	}
+#ifndef QUAKE_OS30
+	if (options_cursor == 12)
+		options_cursor = k == K_UPARROW ? 11 : 13;
+#endif
 
 #ifdef _WIN32
 	if ((options_cursor == 13) && (modestate != MS_WINDOWED))
@@ -1523,6 +1531,7 @@ void M_Keys_Key (int k)
 		}
 		else if (k != '`')
 		{
+			settings_changed = true;
 			sprintf (cmd, "bind \"%s\" \"%s\"\n", Key_KeynumToString (k), bindnames[keys_cursor][0]);
 			Cbuf_InsertText (cmd);
 		}
@@ -1564,6 +1573,7 @@ void M_Keys_Key (int k)
 	case K_BACKSPACE:		// delete bindings
 	case K_DEL:				// delete bindings
 		S_LocalSound ("misc/menu2.wav");
+		settings_changed = true;
 		M_UnbindCommand (bindnames[keys_cursor][0]);
 		break;
 	}
@@ -3118,8 +3128,22 @@ void M_Init (void)
 }
 
 
+/* The Pocket gives no notice before it is switched off, so the settings are
+ * written when the player leaves the menu that changed them. */
+static void M_SaveSettings (void)
+{
+	void	Host_WriteConfiguration (void);
+
+	if (!settings_changed || (key_dest == key_menu && (m_state == m_options || m_state == m_keys || m_state == m_setup)))
+		return;
+	settings_changed = false;
+	Host_WriteConfiguration ();
+	CDAudio_PostponeResume (2000);	/* as after a saved game */
+}
+
 void M_Draw (void)
 {
+	M_SaveSettings ();
 	if (m_state == m_none || key_dest != key_menu)
 		return;
 

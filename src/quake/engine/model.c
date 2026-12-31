@@ -425,8 +425,10 @@ void Mod_LoadTextures (lump_t *l)
 		memcpy ( tx+1, mt+1, pixels);
 		of_emit_cache_clean_forget (tx, (uint32_t)(sizeof(texture_t) + pixels));
 		
+#ifndef QUAKE_OS30
 		if (!Q_strncmp(mt->name,"sky",3))	
-			;
+			R_InitSky (tx);
+#endif
 	}
 
 //

@@ -241,6 +241,35 @@ static int Sys_ResetConfigFile(const char *name)
     return 1;
 }
 
+/* Value of a setting in the saved settings, before they are executed: 1 if it
+ * is there. The lines are  name "value"  (Cvar_WriteVariables). */
+int Sys_SavedSetting(const char *name, char *value, int size)
+{
+    static char text[16384];
+    int n = 0, len = strlen(name);
+    FILE *f = fopen(sys_quake_config_name, "rb");
+
+    if (f) {
+        n = (int)fread(text, 1, sizeof(text) - 1, f);
+        fclose(f);
+    }
+    text[n > 0 ? n : 0] = 0;
+    if (!Sys_ConfigBufferLooksQuake((unsigned char *)text, strlen(text)))
+        return 0;
+    for (char *p = text; p; p = strchr(p, '\n')) {
+        if (*p == '\n')
+            p++;
+        if (!strncmp(p, name, len) && p[len] == ' ' && p[len + 1] == '"') {
+            p += len + 2;
+            for (n = 0; n < size - 1 && p[n] && p[n] != '"' && p[n] != '\n'; n++)
+                value[n] = p[n];
+            value[n] = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int Sys_QuakePackPath(char *dir, int pak_index, char *out, int out_size)
 {
     const char *game = basename_of(dir);

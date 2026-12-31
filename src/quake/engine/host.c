@@ -1132,7 +1132,12 @@ void Host_Init (quakeparms_t *parms)
 	// Queue Quake defaults AFTER quake.rc/default.cfg.
 	// Cbuf_InsertText puts quake.rc at the front; Cbuf_AddText appends
 	// these after it, so they override default.cfg's values.
-	Cbuf_AddText ("gamma 0.7\n");
+	{
+		int Sys_SavedSetting (const char *name, char *value, int size);
+		char	saved[16];
+		if (!Sys_SavedSetting ("gamma", saved, sizeof(saved)))
+			Cbuf_AddText ("gamma 0.7\n");
+	}
 
 	Hunk_AllocName (0, "-HOST_HUNKLEVEL-");
 	host_hunklevel = Hunk_LowMark ();

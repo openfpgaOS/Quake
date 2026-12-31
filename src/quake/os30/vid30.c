@@ -16,6 +16,8 @@ void RI_EndFrame (void);
 void RI_ShutdownContext (void);
 int OFGL_BufferIndex (void);
 int OFGL_PictureWidth (void);
+void Q30_CvarSet (const char *name, const char *value);
+int Sys_SavedSetting (const char *name, char *value, int size);
 void (*vid_menudrawfn)(void);
 void (*vid_menukeyfn)(int key);
 
@@ -53,8 +55,37 @@ void VID_SetPalette (unsigned char *p)
 	R30_Reload ();
 }
 void VID_ShiftPalette (unsigned char *p) {}
+/* 1: 640x480, 0: 320x240. Saved with the other settings; "-of_mode 0|1" on
+ * the command line wins until the menu changes it. */
+cvar_t vid_480p = {"vid_480p", "0", true};
+static int q30_mode;		/* what is on the screen */
+static int q30_forced;		/* by the command line */
+static void Mode (int mode)
+{
+	Q30_CvarSet ("of_mode", mode ? "1" : "0");
+	if (!RI_InitContext (NULL)) Sys_Error ("no picture from the os30 GPU");
+	q30_scale = OFGL_PictureWidth () / 320.0f;
+	q30_mode = OFGL_PictureWidth () > 320;
+}
+int VID_480p (void) { return q30_mode; }
+void VID_Set480p (int on) { q30_forced = 0; Cvar_SetValue ("vid_480p", on ? 1 : 0); }
+/* between two pictures: new buffers, and everything that the GPU holds again */
+static void VID_CheckMode (void)
+{
+	int want = vid_480p.value != 0;
+	if (q30_forced || want == q30_mode) return;
+	OFGL_WorldStorageRelease ();
+	RI_ShutdownContext ();
+	Mode (want);
+	if (want != q30_mode) Cvar_SetValue ("vid_480p", q30_mode);
+	Draw_Reload ();
+	R30_NewContext ();
+	Sbar_Changed ();
+	vid.recalc_refdef = 1;
+}
 void VID_Init (unsigned char *palette)
 {
+	char saved[16];
 	int marker;
 	static byte dummy[64];
 	vid.width = vid.conwidth = 320; vid.height = vid.conheight = 240;
@@ -66,11 +97,14 @@ void VID_Init (unsigned char *palette)
 	vid.fullbright = marker < 128 ? marker : 256 - marker;
 	vid.buffer = vid.conbuffer = dummy;
 	VID_SetPalette (palette);
-	if (!RI_InitContext (NULL)) Sys_Error ("VID_Init: no os30 GPU");
-	q30_scale = OFGL_PictureWidth () / 320.0f;
+	Cvar_RegisterVariable (&vid_480p);
+	if (Sys_SavedSetting ("vid_480p", saved, sizeof(saved))) Cvar_Set ("vid_480p", saved);
+	marker = COM_CheckParm ("-of_mode");
+	q30_forced = marker && marker+1 < com_argc;
+	Mode (q30_forced ? Q_atoi (com_argv[marker+1]) : vid_480p.value != 0);
 }
 void VID_Shutdown (void) { RI_ShutdownContext (); }
-void VID_Update (vrect_t *rects) { VID_SetPalette (host_basepal); Draw_End2D (); RI_EndFrame (); }
+void VID_Update (vrect_t *rects) { VID_SetPalette (host_basepal); Draw_End2D (); RI_EndFrame (); VID_CheckMode (); }
 void VID_WaitSync (void) {}
 int VID_SyncFrame (void) { return 0; }
 int VID_CurrentBufferIndex (void) { return OFGL_BufferIndex (); }

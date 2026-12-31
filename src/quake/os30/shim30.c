@@ -4,6 +4,7 @@
 typedef struct { char name[32]; float value; } q30_cvar_t;
 static q30_cvar_t q30_cvars[48];
 static int q30_numcvars;
+/* the command line wins over what is set here before the first Q30_CvarGet */
 q30_cvar_t *Q30_CvarGet (const char *name, const char *value, int flags)
 {
 	char arg[40]; int i;

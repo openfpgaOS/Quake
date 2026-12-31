@@ -10,6 +10,7 @@ extern float q30_gamma;
 extern unsigned char q30_light[256], q30_model[256];
 extern int q30_generation;
 void R30_Reload (void);
+void R30_NewContext (void);
 void Draw_Reload (void);
 extern unsigned char q30_corner[256];	/* light at a corner, for textures 1.5 x as bright */
 extern float q30_scale;			/* pixels per unit of vid.width */

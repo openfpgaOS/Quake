@@ -606,17 +606,49 @@ static void R30_Skin (a30_t *a, int i, int k, mdl_t *mdl, const byte *data)
 	if (g) Sys_Printf ("os30: %s skin %d glows %d/1000\n", a->name, i, g);
 }
 
+static void R30_Skins (a30_t *a, aliashdr_t *h)
+{
+	mdl_t		*mdl = (mdl_t *)((byte *)h + h->model);
+	maliasskindesc_t *sd = (maliasskindesc_t *)((byte *)h + h->skindesc);
+	int			i, k;
+
+	a->numskins = mdl->numskins > 32 ? 32 : mdl->numskins;
+	for (i=0 ; i<a->numskins ; i++)
+	{
+		if (sd[i].type == ALIAS_SKIN_GROUP)
+		{
+			maliasskingroup_t *g = (maliasskingroup_t *)((byte *)h + sd[i].skin);
+			for (k=0 ; k<4 ; k++)
+			{
+				if (k >= g->numskins) { a->skins[i][k] = a->skins[i][k % g->numskins]; a->glow[i][k] = a->glow[i][k % g->numskins]; continue; }
+				R30_Skin (a, i, k, mdl, (byte *)h + g->skindescs[k].skin);
+			}
+			continue;
+		}
+		R30_Skin (a, i, 0, mdl, (byte *)h + sd[i].skin);
+		a->glow[i][1] = a->glow[i][2] = a->glow[i][3] = a->glow[i][0];
+		a->skins[i][1] = a->skins[i][2] = a->skins[i][3] = a->skins[i][0];
+	}
+}
+
 static a30_t *R30_BuildAlias (model_t *mod)
 {
 	aliashdr_t	*h = Mod_Extradata (mod);
 	mdl_t		*mdl = (mdl_t *)((byte *)h + h->model);
 	stvert_t	*st = (stvert_t *)((byte *)h + h->stverts);
 	mtriangle_t	*tri = (mtriangle_t *)((byte *)h + h->triangles);
-	maliasskindesc_t *sd = (maliasskindesc_t *)((byte *)h + h->skindesc);
-	a30_t		*a = calloc (1, sizeof(a30_t));
-	short		*map = malloc (mdl->numverts * 4);
+	a30_t		*a = mod->r30;
+	short		*map;
 	int			i, j, k;
 
+	if (a && !a->name[0])
+	{	/* only its skins are out of date */
+		strcpy (a->name, mod->name);
+		R30_Skins (a, h);
+		return a;
+	}
+	a = calloc (1, sizeof(a30_t));
+	map = malloc (mdl->numverts * 4);
 	strcpy (a->name, mod->name);
 	a->verts = malloc (mdl->numverts * 2 * sizeof(a30v_t));
 	a->indices = malloc (mdl->numtris * 6);
@@ -636,23 +668,7 @@ static a30_t *R30_BuildAlias (model_t *mod)
 			a->indices[a->numindices++] = map[v*2+back];
 		}
 	free (map);
-	a->numskins = mdl->numskins > 32 ? 32 : mdl->numskins;
-	for (i=0 ; i<a->numskins ; i++)
-	{
-		if (sd[i].type == ALIAS_SKIN_GROUP)
-		{
-			maliasskingroup_t *g = (maliasskingroup_t *)((byte *)h + sd[i].skin);
-			for (k=0 ; k<4 ; k++)
-			{
-				if (k >= g->numskins) { a->skins[i][k] = a->skins[i][k % g->numskins]; a->glow[i][k] = a->glow[i][k % g->numskins]; continue; }
-				R30_Skin (a, i, k, mdl, (byte *)h + g->skindescs[k].skin);
-			}
-			continue;
-		}
-		R30_Skin (a, i, 0, mdl, (byte *)h + sd[i].skin);
-		a->glow[i][1] = a->glow[i][2] = a->glow[i][3] = a->glow[i][0];
-		a->skins[i][1] = a->skins[i][2] = a->skins[i][3] = a->skins[i][0];
-	}
+	R30_Skins (a, h);
 	return a;
 }
 
@@ -762,16 +778,25 @@ static void R30_UploadTextures (void)
 	}
 }
 
+/* the skins are loaded again when they are drawn, also those of models that only other maps use */
+void R30_ForgetSkins (void)
+{
+	extern model_t	mod_known[];
+	extern int		mod_numknown;
+	int i;
+	r30_skintex = TEX_SKINS;
+	for (i=0 ; i<mod_numknown ; i++)
+		if (mod_known[i].type == mod_alias && mod_known[i].r30) ((a30_t *)mod_known[i].r30)->name[0] = 0;
+}
 /* gamma was changed */
 void R30_Reload (void)
 {
 	int i, j;
 	b30_t *b;
-	r30_skintex = TEX_SKINS;
+	R30_ForgetSkins ();
 	for (i=1 ; i<MAX_MODELS && cl.model_precache[i] ; i++)
 	{
 		model_t *m = cl.model_precache[i];
-		if (m->type == mod_alias && m->r30) ((a30_t *)m->r30)->name[0] = 0;
 		if (m->type != mod_brush || m->name[0] == '*' || !(b = m->r30)) continue;
 		for (j=0 ; j<b->num ; j++) if (!(b->s[j].flags & (S30_SKY|S30_TURB))) b->s[j].cached[0] = -1;
 	}
@@ -780,6 +805,25 @@ void R30_Reload (void)
 
 /* ---- map start ---- */
 static unsigned short *r30_marks, *r30_marksurf, r30_mark;
+/* The picture size has changed: the walls stay as they are, the GPU needs the
+ * light, the textures and the skins again. */
+void R30_NewContext (void)
+{
+	model_t	*m;
+	b30_t	*b;
+	int		i, j;
+	if (!cl.worldmodel || !r30_numtex) { R30_ForgetSkins (); return; }
+	OFGL_UseLightUnit (!r30_corner);
+	OFGL_LightmapUnitFrame ();
+	if (!OFGL_LightmapPage (TEX_WHITE)) Sys_Error ("R30_NewContext: no light page");
+	R30_Reload ();
+	for (i=1 ; i<MAX_MODELS && (m = cl.model_precache[i]) ; i++)
+	{
+		if (m->type != mod_brush || m->name[0] == '*' || !(b = m->r30)) continue;
+		for (j=0 ; j<b->num ; j++) if (!(b->s[j].flags & (S30_SKY|S30_TURB))) R30_BuildLight (b->surfaces + j, b->s + j, 0);
+	}
+	for (i=0 ; i<r30_numpages ; i++) OFGL_LightmapPageChanged (TEX_LIGHTMAPS + i, 0, 0, 128, 128);
+}
 void R_NewMap (void)
 {
 	extern void	R_ClearLightSpots (void);
@@ -824,9 +868,9 @@ void R_NewMap (void)
 	r30_marksurf = R30_Alloc (w->nummarksurfaces * 2);
 	for (i=0 ; i<w->nummarksurfaces ; i++) r30_marksurf[i] = w->marksurfaces[i] - w->surfaces;
 	r30_mark = 0;
-	{ extern int hunk_low_used, hunk_high_used; Con_Printf ("os30: hunk %d KB used\n", (hunk_low_used + hunk_high_used) >> 10); }
-	{ extern unsigned OFQ2_TexRoom (void); Con_Printf ("os30: %u KB texture memory free\n", OFQ2_TexRoom () >> 10); }
-	Con_Printf ("os30: %d textures, %d lightmap pages, %d KB of polygons, %d sky corners, %d wall pieces of %d\n", r30_numtex, r30_numpages, r30_numblocks * 64, r30_numskyv, r30_pieces, w->numsurfaces);
+	{ extern int hunk_low_used, hunk_high_used; Sys_Printf ("os30: hunk %d KB used\n", (hunk_low_used + hunk_high_used) >> 10); }
+	{ extern unsigned OFQ2_TexRoom (void); Sys_Printf ("os30: %u KB texture memory free\n", OFQ2_TexRoom () >> 10); }
+	Sys_Printf ("os30: %d textures, %d lightmap pages, %d KB of polygons, %d sky corners, %d wall pieces of %d\n", r30_numtex, r30_numpages, r30_numblocks * 64, r30_numskyv, r30_pieces, w->numsurfaces);
 }
 
 /* ---- view ---- */
