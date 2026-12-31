@@ -448,7 +448,7 @@ void SV_ReadClientMove (usercmd_t *move)
 
 // read current angles	
 	for (i=0 ; i<3 ; i++)
-		angle[i] = MSG_ReadAngle ();
+		angle[i] = MSG_ReadAngle16 ();	// SV_SendServerinfo says PROTOCOL_FITZQUAKE
 
 	VectorCopy (angle, host_client->edict->v.v_angle);
 		

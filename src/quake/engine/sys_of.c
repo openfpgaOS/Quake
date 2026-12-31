@@ -423,10 +423,13 @@ FILE *Sys_OpenSaveSlot(int idx, const char *mode)
 float Sys_FloatTime(void)
 {
     static int        initialized = 0;
-    static uint32_t   t0_us = 0;
+    static uint32_t   last_us = 0;
+    static uint64_t   total_us = 0;     /* the clock itself wraps after 71 minutes */
     uint32_t now = of_time_us();
-    if (!initialized) { initialized = 1; t0_us = now; return 0.0f; }
-    return (float)(now - t0_us) * 1.0e-6f;
+    if (!initialized) { initialized = 1; last_us = now; return 0.0f; }
+    total_us += now - last_us;
+    last_us = now;
+    return (float)total_us * 1.0e-6f;
 }
 
 /* Microsecond clock for the host_speeds trace: a direct service-table

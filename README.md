@@ -105,6 +105,13 @@ Buttons behave as in the digital table. In menus: d-pad to navigate, A/B to sele
 
 Dock/Bluetooth pads use a reduced look sensitivity (`joy_docklook` console cvar, 0–1, default 0.8) and a softened movement-stick response near the centre (full deflection still gives full speed). A SNAC DualShock (PSX Analog) runs 1:1 on both sticks.
 
+### Xbox controller through a ChisLink
+
+With a ChisLink in the link port, one Xbox Wireless Controller
+works as player 1, without the dock. It connects by itself after the start, which
+can take 30 seconds. The first time, hold its pair button until the light blinks
+fast. View is Select and Menu is Start.
+
 ### Mouse
 
 A USB mouse on the Analogue Dock aims while the pad keeps doing everything else. Unplugged, nothing changes.
@@ -118,6 +125,19 @@ A USB mouse on the Analogue Dock aims while the pad keeps doing everything else.
 | Middle button | mouse look (`+mlook`) |
 
 The buttons are the stock `MOUSE1`–`MOUSE3` binds, so **Options → Customize controls** rebinds them like any other key, and **Options → Mouse Speed** / the `sensitivity` cvar sets the rate. Aiming is free-look by default (`freelook 1`); set `freelook 0` in the console for the vanilla scheme, where the mouse walks forward/back unless the middle button is held. `m_pitch`, `m_yaw`, `m_forward`, `m_side` and `lookstrafe` behave as in stock Quake.
+
+## Online play
+
+With a ChisLink in the link port, choose **Multiplayer → Join a Game** to look for
+servers in the same network, or **New Game** there to host one. The `net_server1`
+to `net_server4` console variables add servers in other networks.
+
+A PC server must send packets of at most 1400 bytes. Unchanged QuakeSpasm sends
+larger ones when many things happen at once, and those do not arrive.
+
+The ChisLink must already know your Wi-Fi. To keep the Wi-Fi and the controller
+connected at the same time, it needs our own firmware, *pocketlink*: see the
+[core release](https://github.com/openfpgaOS/openfpgaCore/releases/tag/openfpgaos-pocket-v1.3.0). With the maker's firmware, use one of the two.
 
 ## Analogizer
 

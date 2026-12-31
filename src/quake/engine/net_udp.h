@@ -37,3 +37,8 @@ int  UDP_GetAddrFromName (char *name, struct qsockaddr *addr);
 int  UDP_AddrCompare (struct qsockaddr *addr1, struct qsockaddr *addr2);
 int  UDP_GetSocketPort (struct qsockaddr *addr);
 int  UDP_SetSocketPort (struct qsockaddr *addr, int port);
+
+// for the menu
+qboolean UDP_Wifi (void);				// turns the Wi-Fi on, never waits; true if it is on
+qboolean UDP_WaitForWifi (void);		// waits for it, a minute at most
+void UDP_Status (char lines[2][40]);	// what works and what does not

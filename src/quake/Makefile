@@ -217,4 +217,10 @@ test: app_pc
 clean: sdk-clean
 	rm -rf $(OUT)
 
-.PHONY: all release debug copy copy-app package test clean game-dist
+# engine/net_udp.c on this computer, against a pretend OS.
+test-net:
+	@mkdir -p $(OBJ_DIR)
+	$(or $(HOSTCC),cc) -std=gnu11 -fcommon -w -g -DOF_PC -Iengine -I$(SDK_DIR)/include test/net_udp_test.c -o $(OBJ_DIR)/net_udp_test
+	$(OBJ_DIR)/net_udp_test
+
+.PHONY: all release debug copy copy-app package test test-net clean game-dist

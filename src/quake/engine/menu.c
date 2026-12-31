@@ -23,6 +23,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "winquake.h"
 #endif
 
+#include "net_udp.h"
+
 void (*vid_menudrawfn)(void);
 void (*vid_menukeyfn)(int key);
 
@@ -686,7 +688,7 @@ void M_MultiPlayer_Key (int key)
 			{
 				if (tcpipAvailable && !serialAvailable && !ipxAvailable)
 				{
-					m_net_cursor = 3;	// TCPIPConfig (link cable)
+					m_net_cursor = 3;	// TCPIPConfig
 					M_Menu_Search_f ();
 				}
 				else
@@ -699,7 +701,7 @@ void M_MultiPlayer_Key (int key)
 			{
 				if (tcpipAvailable && !serialAvailable && !ipxAvailable)
 				{
-					m_net_cursor = 3;	// TCPIPConfig (link cable)
+					m_net_cursor = 3;	// TCPIPConfig
 					M_Menu_GameOptions_f ();
 				}
 				else
@@ -2587,8 +2589,8 @@ void M_Menu_GameOptions_f (void)
 		maxplayers = svs.maxclients;
 	if (maxplayers < 2)
 		maxplayers = svs.maxclientslimit;
-	if (TCPIPConfig && !serialAvailable && !ipxAvailable)
-		maxplayers = 2;	// link cable is point-to-point
+	if (tcpipAvailable)
+		UDP_Wifi ();	// so that it is on when the game starts
 }
 
 
@@ -2830,7 +2832,10 @@ void M_GameOptions_Key (int key)
 	switch (key)
 	{
 	case K_ESCAPE:
-		M_Menu_Net_f ();
+		if (tcpipAvailable && !serialAvailable && !ipxAvailable)
+			M_Menu_MultiPlayer_f ();
+		else
+			M_Menu_Net_f ();
 		break;
 
 	case K_UPARROW:
@@ -2889,8 +2894,16 @@ void M_GameOptions_Key (int key)
 //=============================================================================
 /* SEARCH MENU */
 
-qboolean	searchComplete = false;
-float		searchCompleteTime;
+// Searches until there is a server or the player leaves.
+
+static void M_Search_Start (void)
+{
+	slistSilent = true;
+	slistLocal = false;
+	hostCacheCount = 0;
+	NET_Slist_f();
+}
+
 
 void M_Menu_Search_f (void)
 {
@@ -2898,18 +2911,18 @@ void M_Menu_Search_f (void)
 	key_dest = key_menu;
 	m_state = m_search;
 	m_entersound = false;
-	slistSilent = true;
-	slistLocal = false;
-	searchComplete = false;
-	NET_Slist_f();
-
+	hostCacheCount = 0;
+	m_return_reason[0] = 0;
+	if (UDP_Wifi ())
+		M_Search_Start ();
 }
 
 
 void M_Search_Draw (void)
 {
 	qpic_t	*p;
-	int x;
+	int x, i;
+	char	status[2][40];
 
 	p = Draw_CachePic ("gfx/p_multi.lmp");
 	M_DrawPic ( (320-p->width)/2, 4, p);
@@ -2917,16 +2930,15 @@ void M_Search_Draw (void)
 	M_DrawTextBox (x-8, 32, 12, 1);
 	M_Print (x, 40, "Searching...");
 
-	if(slistInProgress)
+	UDP_Status (status);
+	for (i = 0; i < 2; i++)
+		M_Print (160 - 4*strlen(status[i]), 160 + 8*i, status[i]);
+	M_Print (160 - 4*11, 184, "Start: back");
+
+	if (slistInProgress)
 	{
 		NET_Poll();
 		return;
-	}
-
-	if (! searchComplete)
-	{
-		searchComplete = true;
-		searchCompleteTime = realtime;
 	}
 
 	if (hostCacheCount)
@@ -2935,19 +2947,20 @@ void M_Search_Draw (void)
 		return;
 	}
 
-	M_PrintWhite ((320/2) - ((22*8)/2), 64, "No Quake servers found");
-	if ((realtime - searchCompleteTime) < 3.0)
+	if (!UDP_Wifi ())
+	{
+		M_PrintWhite (160 - 4*21, 64, "Waiting for the Wi-Fi");
 		return;
+	}
 
-	if (tcpipAvailable && !serialAvailable && !ipxAvailable)
-		M_Menu_MultiPlayer_f ();
-	else
-		M_Menu_LanConfig_f ();
+	M_Search_Start ();
 }
 
 
 void M_Search_Key (int key)
 {
+	if (key == K_ESCAPE)
+		M_Menu_MultiPlayer_f ();
 }
 
 //=============================================================================

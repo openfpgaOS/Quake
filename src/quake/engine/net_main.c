@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "net_vcr.h"
+#include "net_udp.h"
 
 qsocket_t	*net_activeSockets = NULL;
 qsocket_t	*net_freeSockets = NULL;
@@ -63,7 +64,7 @@ int messagesReceived = 0;
 int unreliableMessagesSent = 0;
 int unreliableMessagesReceived = 0;
 
-cvar_t	net_messagetimeout = {"net_messagetimeout","300"};
+cvar_t	net_messagetimeout = {"net_messagetimeout","60"};
 cvar_t	hostname = {"hostname", "UNNAMED"};
 
 qboolean	configRestored = false;
@@ -399,9 +400,16 @@ qsocket_t *NET_Connect (char *host)
 					break;
 				}
 			if (n < hostCacheCount)
+			{
+				if (hostcache[n].driver && !UDP_WaitForWifi ())
+					return NULL;
 				goto JustDoIt;
+			}
 		}
 	}
+
+	if (!UDP_WaitForWifi ())
+		return NULL;
 
 	slistSilent = host ? true : false;
 	NET_Slist_f ();
@@ -463,30 +471,15 @@ struct
 qsocket_t *NET_CheckNewConnections (void)
 {
 	qsocket_t	*ret;
-	static int diag_count = 0;
 
 	SetNetTime();
 
 	for (net_driverlevel=0 ; net_driverlevel<net_numdrivers; net_driverlevel++)
 	{
 		if (net_drivers[net_driverlevel].initialized == false)
-		{
-			if (net_driverlevel == 1 && diag_count < 3)
-			{
-				Con_Printf("NET: drv1 not initialized\n");
-				diag_count++;
-			}
 			continue;
-		}
 		if (net_driverlevel && listening == false)
-		{
-			if (net_driverlevel == 1 && diag_count < 3)
-			{
-				Con_Printf("NET: drv1 skip, listening=0\n");
-				diag_count++;
-			}
 			continue;
-		}
 		ret = dfunc.CheckNewConnections ();
 		if (ret)
 		{

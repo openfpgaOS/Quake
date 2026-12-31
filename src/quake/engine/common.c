@@ -592,6 +592,11 @@ void MSG_WriteCoord (sizebuf_t *sb, float f)
 	MSG_WriteShort (sb, (int)(f*8));
 }
 
+void MSG_WriteAngle16 (sizebuf_t *sb, float f)
+{
+	MSG_WriteShort (sb, (int)floorf (f * (65536.0f/360) + 0.5f) & 65535);
+}
+
 void MSG_WriteAngle (sizebuf_t *sb, float f)
 {
 	MSG_WriteByte (sb, ((int)f*256/360) & 255);
@@ -723,6 +728,11 @@ char *MSG_ReadString (void)
 float MSG_ReadCoord (void)
 {
 	return MSG_ReadShort() * 0.125f;	// exact: same result as * (1.0/8)
+}
+
+float MSG_ReadAngle16 (void)
+{
+	return MSG_ReadShort() * (360.0f/65536);
 }
 
 float MSG_ReadAngle (void)
