@@ -165,6 +165,10 @@ void CL_EstablishConnection (char *host)
 	cls.demonum = -1;			// not in the demo loop now
 	cls.state = ca_connected;
 	cls.signon = 0;				// need all the signon messages before playing
+
+	// The server goes on from a new port. A router or firewall only lets that
+	// through once this side has sent something there (from ProQuake).
+	MSG_WriteByte (&cls.message, clc_nop);
 }
 
 /*
