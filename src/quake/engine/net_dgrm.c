@@ -105,6 +105,7 @@ int Datagram_SendMessage (qsocket_t *sock, sizebuf_t *data)
 	Q_memcpy (packetBuffer.data, sock->sendMessage, dataLen);
 
 	sock->canSend = false;
+	sock->resent = false;
 
 	if (sfunc.Write (sock->socket, (byte *)&packetBuffer, packetLen, &sock->addr) == -1)
 		return -1;
@@ -137,6 +138,7 @@ int SendMessageNext (qsocket_t *sock)
 	packetBuffer.sequence = BigLong(sock->sendSequence++);
 	Q_memcpy (packetBuffer.data, sock->sendMessage, dataLen);
 
+	sock->resent = false;
 	sock->sendNext = false;
 
 	if (sfunc.Write (sock->socket, (byte *)&packetBuffer, packetLen, &sock->addr) == -1)
@@ -170,6 +172,7 @@ int ReSendMessage (qsocket_t *sock)
 	packetBuffer.sequence = BigLong(sock->sendSequence - 1);
 	Q_memcpy (packetBuffer.data, sock->sendMessage, dataLen);
 
+	sock->resent = true;
 	sock->sendNext = false;
 
 	if (sfunc.Write (sock->socket, (byte *)&packetBuffer, packetLen, &sock->addr) == -1)
@@ -219,6 +222,20 @@ int Datagram_SendUnreliableMessage (qsocket_t *sock, sizebuf_t *data)
 
 	packetsSent++;
 	return 1;
+}
+
+
+// The fastest of the last few: an answer that had to wait for others on the
+// way says nothing about how long the way is.
+static void RoundTrip (qsocket_t *sock, float t)
+{
+	int		i;
+
+	sock->rtts[sock->numrtts++ % NUM_RTTS] = t > 0.001f ? t : 0.001f;
+	sock->rtt = sock->rtts[0];
+	for (i = 1; i < NUM_RTTS && i < sock->numrtts; i++)
+		if (sock->rtts[i] < sock->rtt)
+			sock->rtt = sock->rtts[i];
 }
 
 
@@ -318,6 +335,8 @@ int	Datagram_GetMessage (qsocket_t *sock)
 			if (sequence == sock->ackSequence)
 			{
 				sock->ackSequence++;
+				if (!sock->resent)
+					RoundTrip (sock, net_time - sock->lastSendTime);
 				if (sock->ackSequence != sock->sendSequence)
 					Con_DPrintf("ack sequencing error\n");
 			}

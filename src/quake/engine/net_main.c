@@ -133,6 +133,9 @@ qsocket_t *NET_NewQSocket (void)
 	sock->socket = 0;
 	sock->driverdata = NULL;
 	sock->canSend = true;
+	sock->rtt = 0;
+	sock->numrtts = 0;
+	sock->resent = false;
 	sock->sendNext = false;
 	sock->lastMessageTime = net_time;
 	sock->ackSequence = 0;

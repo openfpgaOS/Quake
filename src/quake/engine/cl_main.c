@@ -128,6 +128,7 @@ void CL_Disconnect (void)
 
 	cls.demoplayback = cls.timedemo = false;
 	cls.signon = 0;
+	CLS_Clear ();
 }
 
 void CL_Disconnect_f (void)
@@ -431,6 +432,9 @@ float	CL_LerpPoint (void)
 		return (t - cl.mtime[1]) / f;
 	}
 
+	if (!f && CLS_Active ())
+		return 1;
+
 	if (!f || cl_nolerp.value || cls.timedemo || sv.active)
 	{
 		cl.time = cl.mtime[0];
@@ -699,6 +703,7 @@ int CL_ReadFromServer (void)
 	int		ret;
 	cl.oldtime = cl.time;
 	cl.time += host_frametime;
+	CLS_Frame ();
 
 	do
 	{
@@ -710,12 +715,15 @@ int CL_ReadFromServer (void)
 
 		cl.last_received_message = realtime;
 		CL_ParseServerMessage ();
+		CLP_Message ();
 	} while (ret && cls.state == ca_connected);
 	
 	if (cl_shownet.value)
 		Con_Printf ("\n");
 
 	CL_RelinkEntities ();
+	CLP_Move ();
+	CLS_Show ();
 	CL_UpdateTEnts ();
 
 //
@@ -757,6 +765,7 @@ CL_SendCmd
 */
 void CL_SendCmd (void)
 {
+	static float	lastnop;
 	usercmd_t		cmd;
 
 	if (cls.state != ca_connected)
@@ -784,6 +793,13 @@ void CL_SendCmd (void)
 		return;
 	}
 	
+// one a second to know the round trip time
+	if (!cls.message.cursize && CLS_Active () && realtime - lastnop > 1.0f)
+	{
+		lastnop = realtime;
+		MSG_WriteByte (&cls.message, clc_nop);
+	}
+
 // send the reliable message
 	if (!cls.message.cursize)
 		return;		// no message at all
@@ -835,6 +851,7 @@ void CL_Init (void)
 	Cvar_RegisterVariable (&m_yaw);
 	Cvar_RegisterVariable (&m_forward);
 	Cvar_RegisterVariable (&m_side);
+	CLS_Init ();
 
 //	Cvar_RegisterVariable (&cl_autofire);
 	

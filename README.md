@@ -135,6 +135,10 @@ With a ChisLink in the link port, choose **Multiplayer → Join a Game** to look
 servers in the same network, or **New Game** there to host one. The `net_server1`
 to `net_server4` console variables add servers in other networks.
 
+Uneven packets are evened out with a delay of at most 0.12 seconds, and your own
+movement is shown at once instead of after the way to the server and back.
+`cl_smooth 0` and `cl_predict 0` switch this off.
+
 A PC server must send packets of at most 1400 bytes. Unchanged QuakeSpasm sends
 larger ones when many things happen at once, and those do not arrive.
 

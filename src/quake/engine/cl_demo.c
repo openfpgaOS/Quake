@@ -138,7 +138,7 @@ int CL_GetMessage (void)
 
 	while (1)
 	{
-		r = NET_GetMessage (cls.netcon);
+		r = CLS_GetMessage ();
 		
 		if (r != 1 && r != 2)
 			return r;

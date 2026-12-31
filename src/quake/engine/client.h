@@ -384,3 +384,17 @@ void V_SetContentsColor (int contents);
 //
 void CL_InitTEnts (void);
 void CL_SignonReply (void);
+
+//
+// cl_smooth.c
+//
+void CLS_Init (void);
+void CLS_Clear (void);
+void CLS_Frame (void);
+int CLS_GetMessage (void);
+qboolean CLS_Active (void);
+void CLS_Show (void);
+void CLP_Clear (void);
+void CLP_Command (usercmd_t *cmd, int buttons);
+void CLP_Message (void);
+void CLP_Move (void);

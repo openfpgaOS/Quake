@@ -120,12 +120,18 @@ struct qsockaddr
 #define CCREP_PLAYER_INFO	0x84
 #define CCREP_RULE_INFO		0x85
 
+#define NUM_RTTS	8
+
 typedef struct qsocket_s
 {
 	struct qsocket_s	*next;
 	float			connecttime;
 	float			lastMessageTime;
 	float			lastSendTime;
+	float			rtt;				// seconds from a reliable packet to its answer, 0 if not known
+	float			rtts[NUM_RTTS];
+	unsigned		numrtts;
+	qboolean		resent;
 
 	qboolean		disconnected;
 	qboolean		canSend;

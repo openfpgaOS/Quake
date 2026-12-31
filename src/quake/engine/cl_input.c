@@ -422,6 +422,8 @@ void CL_SendMove (usercmd_t *cmd)
 //
 	if (++cl.movemessages <= 2)
 		return;
+
+	CLP_Command (cmd, bits);
 	
 	if (NET_SendUnreliableMessage (cls.netcon, &buf) == -1)
 	{
