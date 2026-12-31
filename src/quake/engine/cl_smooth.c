@@ -48,7 +48,8 @@ static int		qend;				// where the next one goes
 static qboolean	qdead;				// the connection ended behind them
 
 // arrival minus the server's time, for the last packets
-#define LATES	128
+#define LATES	256
+#define RARE	(LATES / 25)		// so many of them may come later than the delay
 static float	offsets[LATES];
 static unsigned	numoffsets;
 static float	lastservertime, interval;
@@ -81,8 +82,8 @@ static qboolean Remote (void)
 
 static void Clock_Arrived (float servertime)
 {
-	float	first = 1e9f, a = 0, b = 0, c = 0, l;
-	int		i, n;
+	float	first = 1e9f, late[RARE + 1], l;
+	int		i, j, n, rare;
 
 	if (lastservertime && servertime > lastservertime && servertime - lastservertime < 0.25f)
 		interval += (servertime - lastservertime - interval) * 0.05f;
@@ -90,19 +91,26 @@ static void Clock_Arrived (float servertime)
 	offsets[numoffsets++ % LATES] = realtime - servertime;
 
 	n = numoffsets < LATES ? numoffsets : LATES;
-	for (i = 0; i < n; i++)
-		if (offsets[i] < first)
-			first = offsets[i];
-	// the third latest of them all: one or two very late ones do not count
+	// the way got longer: the old fastest ones count for half as long
+	for (i = 1; i <= n && i <= LATES / 2; i++)
+		if (offsets[(numoffsets - i) % LATES] < first)
+			first = offsets[(numoffsets - i) % LATES];
+	// The latest few do not count. Waiting longer after a rare pause would
+	// not have hidden it, and the next one is far away.
+	rare = n / 25;
+	for (i = 0; i <= rare; i++)
+		late[i] = 0;
 	for (i = 0; i < n; i++)
 	{
 		l = offsets[i] - first;
-		if (l > a) { c = b; b = a; a = l; }
-		else if (l > b) { c = b; b = l; }
-		else if (l > c) c = l;
+		if (l <= late[rare])
+			continue;
+		for (j = rare; j && late[j - 1] < l; j--)
+			late[j] = late[j - 1];
+		late[j] = l;
 	}
 	base = first;
-	delay = (n < 8 ? a : c) + interval;
+	delay = late[rare] + interval;
 	if (delay > MAX_DELAY)
 		delay = MAX_DELAY;
 }
