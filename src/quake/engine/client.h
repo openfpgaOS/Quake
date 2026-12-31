@@ -394,6 +394,7 @@ void CLS_Frame (void);
 int CLS_GetMessage (void);
 qboolean CLS_Active (void);
 void CLS_Show (void);
+void CLS_Draw (void);
 void CLP_Clear (void);
 void CLP_Command (usercmd_t *cmd, int buttons);
 void CLP_Message (void);

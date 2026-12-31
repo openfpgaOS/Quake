@@ -969,6 +969,7 @@ void SCR_UpdateScreen (void)
 	{
 		SCR_DrawRam ();
 		SCR_DrawNet ();
+		CLS_Draw ();
 		SCR_DrawTurtle ();
 		SCR_DrawPause ();
 		SCR_CheckDrawCenterString ();

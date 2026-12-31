@@ -13,6 +13,7 @@
  *     then says differently is blended in.
  *
  * Nothing of this runs in a local game or a demo.
+ * cl_showsmooth 1 logs every picture, 2 shows the numbers on the screen.
  */
 #include "quakedef.h"
 
@@ -115,6 +116,8 @@ static void Clock_Arrived (float servertime)
 		delay = MAX_DELAY;
 }
 
+static void Sum_Arrived (void);
+
 static void Put (int ret)
 {
 	queued_t	*q = &queue[qhead % QUEUE_MSGS];
@@ -131,6 +134,7 @@ static void Put (int ret)
 	qhead++;
 	if (q->timed)
 	{
+		Sum_Arrived ();
 		memcpy (&t, net_message.data + 1, 4);
 		Clock_Arrived (LittleFloat (t));
 	}
@@ -147,9 +151,20 @@ static int Take (void)
 
 static qboolean Room (void)
 {
+	unsigned	i;
+	int			first;
+
 	if (qhead - qtail == QUEUE_MSGS)
 		return false;
-	return qhead == qtail || qend + NET_MAXMESSAGE <= QUEUE_BYTES;
+	if (qhead == qtail || qend + NET_MAXMESSAGE <= QUEUE_BYTES)
+		return true;
+	// to the front, where the ones taken were
+	first = queue[qtail % QUEUE_MSGS].start;
+	memmove (qdata, qdata + first, qend - first);
+	for (i = qtail; i != qhead; i++)
+		queue[i % QUEUE_MSGS].start -= first;
+	qend -= first;
+	return qend + NET_MAXMESSAGE <= QUEUE_BYTES;
 }
 
 // What has come goes into the queue, and the clock of the drawn world goes on.
@@ -729,12 +744,61 @@ void CLP_Move (void)
 	cl.onground = pred.onground;
 }
 
+// of the last seconds, for the screen
+static struct
+{
+	float	since, frame, gap, error;		// the longest or largest
+	int		frames, stopped;
+} sum;
+static float	arrived_at;
+static char		sum_text[2][48];
+
+static void Sum_Arrived (void)
+{
+	if (arrived_at && realtime - arrived_at > sum.gap)
+		sum.gap = realtime - arrived_at;
+	arrived_at = realtime;
+}
+
 void CLS_Show (void)
 {
-	if (cl_showsmooth.value && Remote () && cls.signon == SIGNONS)
+	if (!cl_showsmooth.value || !Remote () || cls.signon != SIGNONS)
+	{
+		sum_text[0][0] = sum_text[1][0] = 0;
+		return;
+	}
+	if (cl_showsmooth.value == 1)
+	{
 		Sys_Printf ("SMOOTH%d %.4f time %.4f new %.4f delay %.4f gap %.4f rtt %.4f err %.2f wait %u org %.2f %.2f %.2f\n",
 			pred_valid, realtime, cl.time, cl.mtime[0], delay, interval, cls.netcon->rtt, pred_error, qhead - qtail,
 			cl_entities[cl.viewentity].origin[0], cl_entities[cl.viewentity].origin[1], cl_entities[cl.viewentity].origin[2]);
+		return;
+	}
+	sum.frames++;
+	if (cl.time > cl.mtime[0])
+		sum.stopped++;
+	if (host_frametime > sum.frame)
+		sum.frame = host_frametime;
+	if (pred_valid && pred_error > sum.error)
+		sum.error = pred_error;
+	if (realtime - sum.since < 3)
+		return;
+	if (sum.since && sum.frames > 1)
+	{
+		sprintf (sum_text[0], "fps %d worst %d ms  delay %d  rtt %d", (int)(sum.frames / (realtime - sum.since) + 0.5f),
+			(int)(sum.frame * 1000), (int)(delay * 1000), (int)(cls.netcon->rtt * 1000));
+		sprintf (sum_text[1], "gap %d ms  still %d%%  jump %d", (int)(sum.gap * 1000), sum.stopped * 100 / sum.frames, (int)sum.error);
+	}
+	memset (&sum, 0, sizeof(sum));
+	sum.since = realtime;
+}
+
+void CLS_Draw (void)
+{
+	if (cl_showsmooth.value != 2 || !sum_text[0][0])
+		return;
+	Draw_String (scr_vrect.x + 8, scr_vrect.y + 24, sum_text[0]);
+	Draw_String (scr_vrect.x + 8, scr_vrect.y + 32, sum_text[1]);
 }
 
 void CLS_Init (void)
