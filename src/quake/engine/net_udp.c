@@ -29,7 +29,7 @@ enum { SOCK_SEARCH, SOCK_GAME, SOCK_SERVER, SOCK_PLAYER, SOCKS = SOCK_PLAYER + M
 
 #define ADDR_INET		2
 #define RETRY_AFTER		5		// seconds; opening can take time, and the game stands still
-#define DEAD_AFTER		10		// seconds of silence after the ChisLink was lost
+#define DEAD_AFTER		45		// seconds of silence after the ChisLink was lost
 #define WIFI_WAIT		60		// the OS may have to let go of a controller first
 #define ADAPTER_WAIT	20		// a ChisLink that was just switched on
 
@@ -37,6 +37,7 @@ typedef struct
 {
 	qboolean			open;
 	int					os;				// socket of the OS, 0 if none (yet)
+	int					port;			// SOCK_GAME
 	unsigned			losses;			// of the ChisLink, when it was opened
 	float				heard;			// or opened, or tried to
 	struct qsockaddr	peer;			// SOCK_PLAYER
@@ -184,6 +185,31 @@ static unsigned Losses (void)
 	return w.losses;
 }
 
+static void CloseOS (sock_t *s);
+
+// What the player chose, for the messages.
+static struct { char *missing, *failed, *waiting, *looking; } links[3] =
+{
+	{"No ChisLink on the link port", "No Wi-Fi", "Joining the Wi-Fi", "Looking for the ChisLink"},
+	{"No link cable found", "The other Pocket is silent", "Connecting", "Looking for the other Pocket"},
+	{"No wireless adapter found", "Wireless does not connect", "Looking for other Pockets", "Looking for the adapter"}
+};
+static int	net_link;
+
+void UDP_Choose (int link)
+{
+	int		i;
+
+	if (link != OF_NET_CHISLINK + net_link)
+		for (i = 0; i < SOCKS; i++)
+		{	// opened again on the other network when they are needed
+			CloseOS (&socks[i]);
+			socks[i].heard = 0;
+		}
+	net_link = link - OF_NET_CHISLINK;
+	of_wifi (link, NULL);
+}
+
 qboolean UDP_Wifi (void)
 {
 	return of_wifi (1, NULL) == OF_WIFI_ON;
@@ -198,7 +224,7 @@ qboolean UDP_WaitForWifi (void)
 	if (!tcpipAvailable || UDP_Wifi ())
 		return true;		// without a link port there may be other drivers
 
-	Con_Printf ("Waiting for the Wi-Fi...\n");
+	Con_Printf ("Waiting for the network...\n");
 	SCR_UpdateScreen ();
 	for (;;)
 	{
@@ -208,10 +234,12 @@ qboolean UDP_WaitForWifi (void)
 			return true;
 		if (w.state != OF_WIFI_NO_ADAPTER)
 			seen = now;
-		if (now - seen > ADAPTER_WAIT)
-			problem = "No ChisLink on the link port";
+		if (w.state == OF_WIFI_UNSUPPORTED)
+			problem = "This core cannot do that";
+		else if (now - seen > ADAPTER_WAIT)
+			problem = links[net_link].missing;
 		else if (now - start > WIFI_WAIT)
-			problem = "No Wi-Fi";
+			problem = links[net_link].failed;
 		else
 			continue;
 		Con_Printf ("%s\n", problem);
@@ -228,7 +256,7 @@ qboolean UDP_WaitForWifi (void)
 
 void UDP_Status (char lines[2][40])
 {
-	static char		*states[4] = {"No ChisLink on the link port", "Wi-Fi is off", "Joining the Wi-Fi", ""};
+	char			*states[4] = {links[net_link].looking, "Wi-Fi is off", links[net_link].waiting, ""};
 	of_wifi_info_t	w;
 
 	of_wifi (0, &w);
@@ -243,7 +271,8 @@ void UDP_Status (char lines[2][40])
 		snprintf (lines[0], 40, "%s, error %u", states[w.state & 3], (unsigned)w.error);
 	else
 		snprintf (lines[0], 40, "%s", states[w.state & 3]);
-	snprintf (lines[1], 40, "controller %s", w.pad & 1 ? "on" : "off");
+	if (net_link == 0)
+		snprintf (lines[1], 40, "controller %s", w.pad & 1 ? "on" : "off");
 }
 
 //=============================================================================
@@ -350,6 +379,11 @@ int UDP_OpenSocket (int port)
 
 	if (socks[SOCK_GAME].open || !UDP_Wifi ())
 		return -1;
+	// A number of our own, to have the same one again after the ChisLink was
+	// unplugged: the server knows its players by it.
+	if (!port)
+		port = 40000 + ((int)(Sys_FloatTime () * 1000) & 8191);
+	socks[SOCK_GAME].port = port;
 	if (!OpenOS (&socks[SOCK_GAME], port))
 	{	// the OS has two: search again later
 		CloseOS (&socks[SOCK_SEARCH]);
@@ -457,6 +491,7 @@ int UDP_CheckNewConnections (void)
 
 int UDP_Read (int sock, byte *buf, int len, struct qsockaddr *addr)
 {
+	static float	lost, tried;
 	sock_t	*s = &socks[sock];
 	int		i, n;
 
@@ -488,10 +523,25 @@ int UDP_Read (int sock, byte *buf, int len, struct qsockaddr *addr)
 	n = Receive (sock, buf, len, addr);
 	if (n > 0)
 		return n;
-	// A ChisLink that restarted has forgotten the socket, and the server would
-	// not know a new one.
-	if (Sys_FloatTime () - s->heard > DEAD_AFTER && s->losses != Losses ())
-		return -1;
+	// A ChisLink that restarted has forgotten the socket.
+	if (s->losses != Losses ())
+	{
+		if (!lost)
+			lost = Sys_FloatTime ();
+		if (Sys_FloatTime () - s->heard > DEAD_AFTER && Sys_FloatTime () - lost > DEAD_AFTER)
+			return -1;
+		if (of_wifi (0, NULL) == OF_WIFI_ON && Sys_FloatTime () - tried > RETRY_AFTER)
+		{
+			tried = Sys_FloatTime ();
+			CloseOS (s);
+			if (OpenOS (s, s->port))
+				lost = 0;
+			else
+				s->losses--;	// not yet
+		}
+	}
+	else
+		lost = 0;
 	return 0;
 }
 

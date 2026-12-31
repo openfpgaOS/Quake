@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 #include "quakedef.h"
+#include "of_udp.h"
 
 #ifdef _WIN32
 #include "winquake.h"
@@ -689,8 +690,7 @@ void M_MultiPlayer_Key (int key)
 			{
 				if (tcpipAvailable && !serialAvailable && !ipxAvailable)
 				{
-					m_net_cursor = 3;	// TCPIPConfig
-					M_Menu_Search_f ();
+					M_Menu_Net_f ();
 				}
 				else
 					M_Menu_Net_f ();
@@ -702,8 +702,7 @@ void M_MultiPlayer_Key (int key)
 			{
 				if (tcpipAvailable && !serialAvailable && !ipxAvailable)
 				{
-					m_net_cursor = 3;	// TCPIPConfig
-					M_Menu_GameOptions_f ();
+					M_Menu_Net_f ();
 				}
 				else
 					M_Menu_Net_f ();
@@ -899,29 +898,16 @@ forward:
 int m_net_items;
 int m_net_saveHeight;
 
-char *net_helpMessage [] =
+// What is on the link port, before joining or starting a game.
+static char *net_names[] = {"ChisLink (Wi-Fi)", "Link cable", "Wireless adapter"};
+static char *net_help[][2] =
 {
-/* .........1.........2.... */
-  "                        ",
-  " Two computers connected",
-  "   through two modems.  ",
-  "                        ",
-
-  "                        ",
-  " Two computers connected",
-  " by a null-modem cable. ",
-  "                        ",
-
-  " Novell network LANs    ",
-  " or Windows 95 DOS-box. ",
-  "                        ",
-  "(LAN=Local Area Network)",
-
-  " Commonly used to play  ",
-  " over the Internet, but ",
-  " also used on a Local   ",
-  " Area Network.          "
+	{"  Pockets and computers", "  that share a network"},
+	{"  Two Pockets and a GBA", "  link cable. Same here"},
+	{" A GBA Wireless Adapter", "    on every Pocket"}
 };
+
+static qboolean net_chosen;		// until then what the OS found on the port is offered
 
 void M_Menu_Net_f (void)
 {
@@ -929,97 +915,36 @@ void M_Menu_Net_f (void)
 	key_dest = key_menu;
 	m_state = m_net;
 	m_entersound = true;
-	m_net_items = 4;
-
+	m_net_items = 3;
 	if (m_net_cursor >= m_net_items)
 		m_net_cursor = 0;
-	m_net_cursor--;
-	M_Net_Key (K_DOWNARROW);
+	if (!net_chosen && of_wifi (OF_NET_FOUND, NULL) >= OF_NET_CHISLINK)
+		m_net_cursor = of_wifi (OF_NET_FOUND, NULL) - OF_NET_CHISLINK;
 }
 
 
 void M_Net_Draw (void)
 {
-	int		f;
+	int		i;
 	qpic_t	*p;
 
 	M_DrawTransPic (16, 4, Draw_CachePic ("gfx/qplaque.lmp") );
 	p = Draw_CachePic ("gfx/p_multi.lmp");
 	M_DrawPic ( (320-p->width)/2, 4, p);
 
-	f = 32;
+	M_PrintWhite (96, 48, "Play over");
+	for (i = 0; i < m_net_items; i++)
+		M_Print (96, 72 + 16*i, net_names[i]);
+	M_DrawCharacter (80, 72 + 16*m_net_cursor, 12+((int)(realtime*4)&1));
 
-	if (serialAvailable)
-	{
-		p = Draw_CachePic ("gfx/netmen1.lmp");
-	}
-	else
-	{
-#ifdef _WIN32
-		p = NULL;
-#else
-		p = Draw_CachePic ("gfx/dim_modm.lmp");
-#endif
-	}
-
-	if (p)
-		M_DrawTransPic (72, f, p);
-
-	f += 19;
-
-	if (serialAvailable)
-	{
-		p = Draw_CachePic ("gfx/netmen2.lmp");
-	}
-	else
-	{
-#ifdef _WIN32
-		p = NULL;
-#else
-		p = Draw_CachePic ("gfx/dim_drct.lmp");
-#endif
-	}
-
-	if (p)
-		M_DrawTransPic (72, f, p);
-
-	f += 19;
-	if (ipxAvailable)
-		p = Draw_CachePic ("gfx/netmen3.lmp");
-	else
-		p = Draw_CachePic ("gfx/dim_ipx.lmp");
-	M_DrawTransPic (72, f, p);
-
-	f += 19;
-	if (tcpipAvailable)
-		p = Draw_CachePic ("gfx/netmen4.lmp");
-	else
-		p = Draw_CachePic ("gfx/dim_tcp.lmp");
-	M_DrawTransPic (72, f, p);
-
-	if (m_net_items == 5)	// JDC, could just be removed
-	{
-		f += 19;
-		p = Draw_CachePic ("gfx/netmen5.lmp");
-		M_DrawTransPic (72, f, p);
-	}
-
-	f = (320-26*8)/2;
-	M_DrawTextBox (f, 134, 24, 4);
-	f += 8;
-	M_Print (f, 142, net_helpMessage[m_net_cursor*4+0]);
-	M_Print (f, 150, net_helpMessage[m_net_cursor*4+1]);
-	M_Print (f, 158, net_helpMessage[m_net_cursor*4+2]);
-	M_Print (f, 166, net_helpMessage[m_net_cursor*4+3]);
-
-	f = (int)(host_time * 10)%6;
-	M_DrawTransPic (54, 32 + m_net_cursor * 20,Draw_CachePic( va("gfx/menudot%i.lmp", f+1 ) ) );
+	M_DrawTextBox (56, 134, 24, 2);
+	M_Print (64, 142, net_help[m_net_cursor][0]);
+	M_Print (64, 150, net_help[m_net_cursor][1]);
 }
 
 
 void M_Net_Key (int k)
 {
-again:
 	switch (k)
 	{
 	case K_ESCAPE:
@@ -1040,39 +965,14 @@ again:
 
 	case K_ENTER:
 		m_entersound = true;
-
-		switch (m_net_cursor)
-		{
-		case 0:
-			M_Menu_SerialConfig_f ();
-			break;
-
-		case 1:
-			M_Menu_SerialConfig_f ();
-			break;
-
-		case 2:
-			M_Menu_LanConfig_f ();
-			break;
-
-		case 3:
-			M_Menu_LanConfig_f ();
-			break;
-
-		case 4:
-// multiprotocol
-			break;
-		}
+		net_chosen = true;
+		UDP_Choose (OF_NET_CHISLINK + m_net_cursor);
+		if (StartingGame)
+			M_Menu_GameOptions_f ();
+		else
+			M_Menu_Search_f ();
+		break;
 	}
-
-	if (m_net_cursor == 0 && !serialAvailable)
-		goto again;
-	if (m_net_cursor == 1 && !serialAvailable)
-		goto again;
-	if (m_net_cursor == 2 && !ipxAvailable)
-		goto again;
-	if (m_net_cursor == 3 && !tcpipAvailable)
-		goto again;
 }
 
 //=============================================================================
@@ -2985,7 +2885,7 @@ void M_Search_Draw (void)
 
 	if (!UDP_Wifi ())
 	{
-		M_PrintWhite (160 - 4*21, 64, "Waiting for the Wi-Fi");
+		M_PrintWhite (160 - 4*23, 64, "Waiting for the network");
 		return;
 	}
 

@@ -41,4 +41,5 @@ int  UDP_SetSocketPort (struct qsockaddr *addr, int port);
 // for the menu
 qboolean UDP_Wifi (void);				// turns the Wi-Fi on, never waits; true if it is on
 qboolean UDP_WaitForWifi (void);		// waits for it, a minute at most
+void UDP_Choose (int link);			// what is on the link port: OF_NET_CHISLINK, _CABLE or _WIRELESS
 void UDP_Status (char lines[2][40]);	// what works and what does not
