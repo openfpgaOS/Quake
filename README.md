@@ -140,8 +140,8 @@ movement is shown at once instead of after the way to the server and back.
 `cl_smooth 0` and `cl_predict 0` switch this off. `cl_showsmooth 2` shows
 how the connection does: pictures per second, delay, round trip and the longest gap.
 
-A PC server must send packets of at most 1400 bytes. Unchanged QuakeSpasm sends
-larger ones when many things happen at once, and those do not arrive.
+A PC server must send packets of at most 1400 bytes. Unchanged QuakeSpasm servers
+send larger ones, so they cannot be joined: the game stops after "connection accepted".
 
 The ChisLink must already know your Wi-Fi. To keep the Wi-Fi and the controller
 connected at the same time, it needs our own firmware, *pocketlink*: see the
