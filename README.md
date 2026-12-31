@@ -65,7 +65,7 @@ Each file is headerless 16-bit / 44.1 kHz stereo PCM (standard CD audio). Depend
 
 Sanity checks: the files must be raw — about 10.1 MB per minute of audio; if playback is loud static, the source wasn't decoded (e.g. a renamed `.flac`). Track numbering starts at **02** (track 1 is the data track, there is no music for it).
 
-Music is optional — the game runs silently without the `cd/` directory — and is currently wired for the registered **Quake** game (the shareware and mission-pack entries don't bind music tracks). Music volume is in the in-game Options menu. Playback costs almost no CPU: tracks stream via DMA into a ring buffer and the FPGA mixer resamples them to 48 kHz in hardware.
+Music is optional — the game runs silently without the `cd/` directory. It works for the registered **Quake** game, **Dimension of the Past** (the same files) and the two mission packs: their tracks go into `cd/hipnotic/` and `cd/rogue/` as `track02.bin` … `track09.bin`. Music volume is in the in-game Options menu. Playback costs almost no CPU: tracks stream via DMA into a ring buffer and the FPGA mixer resamples them to 48 kHz in hardware.
 
 ## Saves and settings
 
