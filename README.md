@@ -131,9 +131,22 @@ The buttons are the stock `MOUSE1`–`MOUSE3` binds, so **Options → Customize 
 
 ## Online play
 
-With a ChisLink in the link port, choose **Multiplayer → Join a Game** to look for
-servers in the same network, or **New Game** there to host one. The `net_server1`
-to `net_server4` console variables add servers in other networks.
+Choose **Multiplayer → Join a Game** to look for servers, or **New Game** there to
+host one. **Play over** says what is in the link port. It starts on what was found there:
+
+| What is in the link port | Players | |
+| --- | --- | --- |
+| ChisLink | up to the limit of the host | over Wi-Fi, also with a PC |
+| Game Boy Advance link cable | 2 | between two Pockets |
+| Game Boy Advance Wireless Adapter | 2 to 4 | one on every Pocket |
+
+All Pockets need the same version of the game. Plug the cable or adapter in before
+you connect. If it comes loose during a game, plug it back in: the others
+wait 60 seconds for you. The Xbox controller needs the ChisLink, so it does not work
+together with a cable or an adapter.
+
+With the ChisLink, the `net_server1` to `net_server4` console variables add servers
+in other networks.
 
 Uneven packets are evened out with a delay of at most 0.12 seconds, and your own
 movement is shown at once instead of after the way to the server and back.
